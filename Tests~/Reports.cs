@@ -1,5 +1,6 @@
 using System;
 using System.Buffers.Binary;
+using System.Collections.Generic;
 
 #nullable enable
 namespace PdxTouch.Tests
@@ -7,6 +8,23 @@ namespace PdxTouch.Tests
     /// <summary>Creates wire bytes independently of the production parser.</summary>
     internal static class Reports
     {
+        /// <summary>Builds a report descriptor with unrelated reports and nested global state.</summary>
+        /// <param name="compact">Whether a finger contains six bytes instead of ten.</param>
+        /// <param name="includeCount">Include the count field in the first finger.</param>
+        /// <returns>A synthetic HID report descriptor.</returns>
+        internal static byte[] Fingers(bool compact, bool includeCount)
+        {
+            var bytes = new List<byte> { 0x05, 13, 0x09, 4, 0xA1, 1, 0x85, 2, 0x75, 8, 0xFE, 1, 55, 9 };
+            for (var i = 0; i < (compact ? 10 : 6); i++)
+            {
+                bytes.AddRange(new byte[] { 0x09, 0x22, 0xA1, 2, 0xA4, 0x85, 7, 0x95, 1, 0x81, 2, 0xB4 });
+                var size = (compact ? 6 : 10) + (includeCount && i == 0 ? 1 : 0);
+                bytes.AddRange(new byte[] { 0x95, (byte)size, 0x81, 2, 0xC0 });
+            }
+            bytes.Add(0xC0);
+            return bytes.ToArray();
+        }
+
         /// <summary>Creates a one-contact modern report.</summary>
         /// <param name="x">Raw X coordinate.</param>
         /// <param name="y">Raw Y coordinate.</param>

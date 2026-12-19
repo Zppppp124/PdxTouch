@@ -9,23 +9,6 @@ namespace PdxTouch.Tests
     [TestFixture]
     public sealed class FlTouchProtocolTests
     {
-        /// <summary>Builds a report descriptor with unrelated reports and nested global state.</summary>
-        /// <param name="compact">Whether a finger contains six bytes instead of ten.</param>
-        /// <param name="includeCount">Include the count field in the first finger.</param>
-        /// <returns>A synthetic HID report descriptor.</returns>
-        private static byte[] Fingers(bool compact, bool includeCount)
-        {
-            var bytes = new List<byte> { 0x05, 13, 0x09, 4, 0xA1, 1, 0x85, 2, 0x75, 8, 0xFE, 1, 55, 9 };
-            for (var i = 0; i < (compact ? 10 : 6); i++)
-            {
-                bytes.AddRange(new byte[] { 0x09, 0x22, 0xA1, 2, 0xA4, 0x85, 7, 0x95, 1, 0x81, 2, 0xB4 });
-                var size = (compact ? 6 : 10) + (includeCount && i == 0 ? 1 : 0);
-                bytes.AddRange(new byte[] { 0x95, (byte)size, 0x81, 2, 0xC0 });
-            }
-            bytes.Add(0xC0);
-            return bytes.ToArray();
-        }
-
         /// <summary>Checks finger collections and the optional count field on both firmware families.</summary>
         /// <param name="compact">Expected six-byte layout.</param>
         /// <param name="count">Include an extra count byte.</param>
@@ -35,7 +18,7 @@ namespace PdxTouch.Tests
         [TestCase(true, true)]
         public void DetectsFingerLayout(bool compact, bool count)
         {
-            var descriptor = Fingers(compact, count);
+            var descriptor = Reports.Fingers(compact, count);
             Assert.That(FlTouchDescriptor.TryParse(descriptor, descriptor.Length, out var layout, out _), Is.True);
             Assert.That(layout, Is.EqualTo(compact ? FlTouchLayout.Compact : FlTouchLayout.Eraser));
             for (var length = 0; length < descriptor.Length; length++)
@@ -50,7 +33,7 @@ namespace PdxTouch.Tests
         [TestCase(true)]
         public void DetectsLayoutFromUniformTail(bool compact)
         {
-            var descriptor = Fingers(compact, false);
+            var descriptor = Reports.Fingers(compact, false);
             var firstCount = Array.IndexOf(descriptor, (byte)0x95, Array.IndexOf(descriptor, (byte)0xB4)) + 1;
             descriptor[firstCount] += 2;
             Assert.That(FlTouchDescriptor.TryParse(descriptor, descriptor.Length, out var layout, out var detail), Is.True);
@@ -144,7 +127,7 @@ namespace PdxTouch.Tests
         [TestCase("missing-report")]
         public void HandlesOptionalDescriptors(string fixture)
         {
-            var report = Fingers(true, false);
+            var report = Reports.Fingers(true, false);
             var config = new byte[]
             {
                 9, 2, 48, 0, 2, 1, 0, 0, 0,
