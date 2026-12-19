@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net472;netstandard2.1</TargetFrameworks>
+    <LangVersion>9.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <RootNamespace>PdxTouch.Sdk.Windows</RootNamespace>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <DefineConstants Condition="'$(TargetFramework)' == 'netstandard2.1' and '$(EnableSpan)' != 'false'">$(DefineConstants);PDX_SPAN</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Windows/*.cs" />
+    <ProjectReference Include="../Sdk/PdxTouch.Sdk.csproj" />
+  </ItemGroup>
+</Project>

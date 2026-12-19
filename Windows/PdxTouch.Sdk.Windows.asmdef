@@ -1,0 +1,21 @@
+{
+    "name": "PdxTouch.Sdk.Windows",
+    "rootNamespace": "PdxTouch.Sdk.Windows",
+    "references": [
+        "PdxTouch",
+        "PdxTouch.Sdk"
+    ],
+    "includePlatforms": [
+        "Editor",
+        "WindowsStandalone32",
+        "WindowsStandalone64"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": true,
+    "precompiledReferences": [],
+    "autoReferenced": false,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": true
+}
