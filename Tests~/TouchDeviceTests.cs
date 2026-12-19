@@ -369,6 +369,30 @@ namespace PdxTouch.Tests
             Assert.That(disconnections, Is.EqualTo(3));
         }
 
+        /// <summary>Preserves FLTouch diagnostic reasons without printing old bytes from the read buffer.</summary>
+        [Test]
+        public void DiagnosticsUseTheValidTransferPrefix()
+        {
+            var port = new Port { InterfaceNumber = 0, Report = Reports.Fl(false, 1) };
+            _bus.Discover = (_, _) => new[] { port };
+            using var device = Device(new TouchDeviceOptions(Canvas(), TouchDriveMode.Manual,
+                deviceType: TouchDeviceType.FlTouch));
+            var log = new List<string>();
+            device.Diagnostic += log.Add;
+            Assert.That(device.TryConnect(), Is.True);
+            device.ReadOnce();
+            port.Report = new byte[] { 2, 2, 1 };
+            device.ReadOnce();
+            _now += Stopwatch.Frequency;
+            device.Poll();
+            device.Disconnect();
+            Assert.That(log[0], Does.Contain("layout=Eraser"));
+            Assert.That(log[1], Does.Contain("report=1 bytes=64"));
+            Assert.That(log[2], Does.Contain("report=2 bytes=3").And.Contain("truncated-slots").And.EndWith("raw=02-02-01"));
+            Assert.That(log[3], Does.Contain("timeout=[0]"));
+            Assert.That(log[4], Does.Contain("disconnected"));
+        }
+
         /// <summary>Checks steady-state reads and frame snapshots with an already registered cancellation owner.</summary>
         [Test]
         public void ReusesManualBuffersAfterWarmup()

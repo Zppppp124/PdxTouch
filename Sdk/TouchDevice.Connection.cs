@@ -6,6 +6,9 @@ namespace PdxTouch.Sdk
 {
     public sealed partial class TouchDevice
     {
+        /// <summary>Per-connection report number for opt-in diagnostics.</summary>
+        private long _sequence;
+
         /// <summary>Tries the preferred product and the optional FLTouch fallback using one policy snapshot.</summary>
         /// <param name="token">Worker or manual cancellation.</param>
         /// <returns>True after a successful bind.</returns>
@@ -118,11 +121,16 @@ namespace PdxTouch.Sdk
                                 panel.Bind(number);
                             }
                             panel.FingerExpired += OnExpiry;
+                            _sequence = 0;
                             _readTimeout = usb.ReadTimeoutMs;
                             _activeType = type;
                             _panel = panel;
                             published = true;
-                            Log($"connected {type} interface={number} endpoint=0x{endpoint:X2} {detail}");
+                            if (Diagnostic != null)
+                            {
+                                var negotiated = fl ? $" layout={layout} detail={detail}" : string.Empty;
+                                Log($"connected {type} interface={number} endpoint=0x{endpoint:X2}{negotiated}");
+                            }
                             Notify(Connected);
                             return true;
                         }
@@ -206,16 +214,36 @@ namespace PdxTouch.Sdk
                     ScheduleExpiry();
                     if (Diagnostic != null)
                     {
-                        var info = _panel.LastFlReport;
-                        var status = _panel.FlLayout.HasValue
-                            ? $"layout={_panel.FlLayout} status={info.Status} required={info.RequiredLength} " +
-                              $"drop-pending={info.DroppedContacts} take={info.Slots} remaining={info.Remaining}"
-                            : $"accepted={accepted}";
-                        Log($"{_activeType} bytes={count} {status} mask=0x{_mask:X16} raw={BitConverter.ToString(_buffer, 0, count)}");
+                        LogReport(_panel, count, accepted);
                     }
                 }
                 return true;
             }
+        }
+
+        /// <summary>Records only valid bytes and the outcome of this transfer when diagnostics are enabled.</summary>
+        /// <param name="panel">Bound decoder.</param>
+        /// <param name="count">Actual transfer size.</param>
+        /// <param name="accepted">Whether the decoder accepted the report.</param>
+        private void LogReport(PdxPanel panel, int count, bool accepted)
+        {
+            var status = $"accepted={accepted}";
+            if (panel.FlLayout.HasValue)
+            {
+                var info = panel.LastFlReport;
+                var reason = info.Status switch
+                {
+                    FlTouchReportStatus.TruncatedHeader => "truncated-header",
+                    FlTouchReportStatus.TruncatedSlots => "truncated-slots",
+                    FlTouchReportStatus.Orphan => "zero-count-no-pending",
+                    FlTouchReportStatus.Accepted when info.DroppedContacts > 0 => "resync",
+                    _ => info.Status.ToString()
+                };
+                status = $"layout={panel.FlLayout} {reason} required={info.RequiredLength} " +
+                    $"drop-pending={info.DroppedContacts} take={info.Slots} remaining={info.Remaining}";
+            }
+            Log($"{_activeType} report={++_sequence} bytes={count} {status} " +
+                $"mask=0x{_mask:X16} raw={BitConverter.ToString(_buffer, 0, count)}");
         }
 
         /// <summary>Formats expiration diagnostics only when enabled.</summary>
@@ -251,6 +279,10 @@ namespace PdxTouch.Sdk
                 _expiry?.Change(Timeout.Infinite, Timeout.Infinite);
                 _expiryArmed = false;
                 _panel.Disconnect();
+                if (Diagnostic != null)
+                {
+                    Log($"disconnected {_activeType}");
+                }
                 _panel = null;
                 _activeType = null;
                 Notify(Disconnected);
