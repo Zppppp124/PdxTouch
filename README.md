@@ -2,11 +2,102 @@
 
 [中文说明](README.zh-CN.md)
 
-A managed decoder and sensor tracker for modern PDX, AT32 and FLTouch panels.
-Give each physical connection its own `PdxPanel`. Send it complete USB transfers
-and receive an ordered stream of physical sensor masks and monotonic timestamps.
-The runtime has no dependencies on Unity, native libraries, game code or NuGet
-packages. The host owns device discovery, USB reads, the worker and frame latches.
+PdxTouch converts modern PDX, AT32 and FLTouch input into ordered 34-bit
+sensor masks with monotonic timestamps. One `TouchDevice` owns one panel.
+Select the driver according to who owns your input loop.
+
+| Assembly | Use it for |
+| --- | --- |
+| `PdxTouch.Sdk` | Discovery, protocol selection, FLTouch negotiation, I/O, expiry and state events |
+| `PdxTouch.Sdk.Windows` | Optional WinUSB transport, including serial and port matching |
+| `PdxTouch` | Standalone managed decoder, geometry and finger tracking for replay or custom I/O |
+
+The managed layers have no native or game dependencies. The Windows adapter
+uses OS APIs. All three assemblies build without Unity.
+
+## Automatic driver
+
+AquaMai uses this mode. The SDK starts one background reader, retries missing
+and unplugged devices and schedules contact expiry even during a blocked read.
+Keep the device alive until shutdown. The example runs until Enter is pressed.
+
+```csharp
+using System;
+using PdxTouch;
+using PdxTouch.Sdk;
+using PdxTouch.Sdk.Windows;
+
+var options = new TouchDeviceOptions(
+    new TouchSettings(radius: 20, b: 25, e: 30),
+    connection: new UsbConnectionOptions(identifier: "2.2"));
+using var device = new TouchDevice(options, WinUsbTransport.Instance);
+device.StateChanged += mask => Console.WriteLine($"0x{mask:X}");
+device.Start();
+Console.ReadLine();
+device.Stop();
+```
+
+Omit the selector to use the first match. Automatic retries default to
+1,000 ms. Set `autoReconnect: false` for a single discovery pass and session.
+`Stop()` interrupts I/O and joins the worker. A stopped device can start
+again. `Dispose()` is permanent.
+
+## Manual driver
+
+MajdataPlay already owns a cancellable I/O loop and a game-frame callback.
+The SDK creates no worker or timer in this mode. The host supplies
+`Publish(ulong mask, long ticks)` and a parameterless `FreezeFrame`.
+
+```csharp
+var options = new TouchDeviceOptions(
+    new TouchSettings(radius: 30, b: 20, e: 25), TouchDriveMode.Manual);
+using var device = new TouchDevice(options, WinUsbTransport.Instance);
+device.StateUpdated += Publish;
+
+// One attempt on the host's worker. The host schedules the next attempt.
+try
+{
+    if (device.TryConnect(token))
+    {
+        while (device.ReadOnce(token)) { }
+    }
+}
+finally
+{
+    device.Disconnect();
+}
+```
+
+On the frame thread, call `device.Poll(FreezeFrame)` **before each snapshot**
+even without a report. It expires contacts and invokes the supplied action
+under the same lock as publications. Keep the device alive until both loops
+have stopped. A host that already registers `Disconnect` with its cancellation
+token can use parameterless `ReadOnce()` to avoid per-read registrations.
+A USB timeout keeps the connection open. False means the session ended.
+A host delivering single transfers directly can use manual `Feed` after
+`TryConnect` instead of `ReadOnce`. Never run two drivers on one instance.
+
+## SDK events and configuration
+
+- `StateChanged` emits every change, including a down and up in one report.
+  `StateUpdated` includes the original Stopwatch tick and unchanged polls.
+  `CurrentState` is a level only. Latch short presses in the host.
+- `Connected` follows successful setup. `Disconnected` follows any release
+  required on close. Optional `Diagnostic` includes raw USB report bytes.
+  Subscribe only when needed. Callbacks are synchronous, possibly on a
+  worker or timer thread. Keep them short. Read properties freely, queue
+  engine work on the main thread and never reenter a driving method.
+- `TouchDeviceType.Auto` tries the configured product first, then FLTouch
+  when no interface is pinned. The standard FLTouch IDs always trigger
+  negotiation. Choose `Pdx`, `At32` or `FlTouch` to restrict discovery.
+  FLTouch inherits calibration with a 100 ms timeout unless an explicit
+  `flTouchSettings` profile is supplied.
+- `Configure(newOptions)` remaps held contacts immediately. USB changes
+  apply on the next discovery pass. The drive mode is fixed for the device.
+  Each connection negotiates its own layout and starts with no held fingers.
+- Custom transports implement `ITouchTransport`, `ITouchInterface` and
+  `ITouchConnection`. Disposing a handle must safely unblock pending I/O.
+  Windows discovery returns no candidates on other operating systems.
 
 ## Run the tests
 
@@ -15,17 +106,20 @@ The first restore downloads the test tools and framework reference assemblies.
 The tests run without a game checkout, Unity, Windows or attached hardware.
 
 ```sh
-dotnet build Build~/PdxTouch.csproj -c Release
+dotnet build Build~/Windows/PdxTouch.Sdk.Windows.csproj -c Release
 dotnet test Tests~/PdxTouch.Tests.csproj -c Release
 dotnet test Tests~/PdxTouch.Tests.csproj -c Release -p:EnableSpan=false
 ```
 
-The build targets .NET Framework 4.7.2 and .NET Standard 2.1. The NUnit suite
+This builds all three layers for .NET Framework 4.7.2 and .NET Standard 2.1. The NUnit suite
 runs against the Standard build. The last command compiles the array-only path
-also used by older Mono hosts. It omits the slice-specific test. Tests generate
+also used by older Mono hosts. It omits slice-specific tests. Tests generate
 wire bytes independently of the decoder and check callback order, malformed
 reports, fragmentation, all 34 physical regions, invalid settings, fake-clock
 expiry, held-contact remapping, disconnects and steady-state allocations.
+Simulated transports exercise retries, cancellation, late completions, blocked
+reads and layout changes. Native layout checks cover the executing process
+architecture. They do not exercise real Windows driver calls.
 
 ## Consume a pinned commit
 
@@ -36,25 +130,31 @@ elsewhere, set a local URL override for that submodule. Only enable local file
 transport for checkouts you trust. Do not commit an absolute machine path.
 
 - **Unity** — put the submodule under `Assets/Plugins/PdxTouch`. Reference
-  `PdxTouch` by name from the consuming asmdef. Preserve the folder meta
-  in the parent and the checked-in metas in the submodule. The assembly has
-  `noEngineReferences` enabled and is not auto-referenced. Unity ignores
+  `PdxTouch`, `PdxTouch.Sdk` and, for Windows I/O, `PdxTouch.Sdk.Windows`
+  by name from the consuming asmdef. Guard Windows calls by target. Preserve the folder meta
+  in the parent and the checked-in metas in the submodule. The assemblies have
+  `noEngineReferences` enabled and require explicit references. Unity ignores
   `Build~` and `Tests~`. Unity 6000.3 enables the span overload automatically.
 - **AquaMai or another source consumer** — place the submodule outside the
-  project directory and link only its runtime sources. For example, in
+  project directory and link the sources for the desired layers. For example, in
   `AquaMai.Mods.csproj` use the item below. This keeps the code inside the
   existing host assembly and works on net472 without System.Memory.
-- **Other .NET projects** — reference `Build~/PdxTouch.csproj` or its
-  matching compiled DLL. Select exactly one of these integration paths.
+- **Other .NET projects** — reference `Build~/Windows/PdxTouch.Sdk.Windows.csproj`,
+  `Build~/Sdk/PdxTouch.Sdk.csproj` or `Build~/PdxTouch.csproj`. Each project
+  references the layers it needs. Select exactly one of these integration paths.
 
 ```xml
 <ItemGroup>
   <Compile Include="../ThirdParty/PdxTouch/Runtime/*.cs"
-           Link="PdxTouch/%(Filename)%(Extension)" />
+           Link="PdxTouch/Runtime/%(Filename)%(Extension)" />
+  <Compile Include="../ThirdParty/PdxTouch/Sdk/*.cs"
+           Link="PdxTouch/Sdk/%(Filename)%(Extension)" />
+  <Compile Include="../ThirdParty/PdxTouch/Windows/*.cs"
+           Link="PdxTouch/Windows/%(Filename)%(Extension)" />
 </ItemGroup>
 ```
 
-## First report
+## Using the core directly
 
 The following code handles a synthetic modern contact and its release. A real
 transport uses the endpoint returned by `Bind` and passes the **actual** number
@@ -100,7 +200,7 @@ The two center halves stay distinct until the host chooses to merge them.
 | D1–D8 | 18–25 |
 | E1–E8 | 26–33 |
 
-## FLTouch on the same panel API
+## FLTouch with the standalone core
 
 Select the protocol during device discovery. Interface zero and endpoint
 0x81 are shared by AT32 and FLTouch. Calling `Bind(0)` always selects AT32.
@@ -131,7 +231,7 @@ An unavailable or unrecognized descriptor falls back to Eraser. Check
 `BindFlTouch(FlTouchLayout.Compact)` or `BindFlTouch(FlTouchLayout.Eraser)`
 directly. Low-level consumers can use `PdxDecoder.CreateFlTouch(layout, sink)`.
 
-## Ownership and timing
+## Standalone panel ownership and timing
 
 Serialize `Bind`, `Feed`, `Configure`, `Poll` and `Disconnect` with the same
 per-device lock that protects the host snapshot. Callbacks run synchronously
@@ -149,7 +249,9 @@ borrowed views valid only for the duration of the callback.
    expires contacts and publishes the current state even if unchanged.
    Timestamps use `Stopwatch.GetTimestamp()`. Inject a clock with the same
    frequency for tests. Expiry occurs when age is strictly greater than the
-   configured lifetime. There is no background timer.
+   configured lifetime. The core has no background timer.
+   `GetExpiryDelayMilliseconds()` gives the next wakeup, zero when due
+   or -1 with no held contacts.
 4. On unplug, stop dispatching old reads and call `Disconnect()`. This
    drops partial frames, releases a nonzero mask and rejects late input
    until the next bind. Clear or preserve pending edges in the host latch
@@ -218,6 +320,8 @@ The wire behavior and geometry were adapted from
 [AquaMai's PDX implementation](https://github.com/MuNET-OSS/AquaMai/tree/76e403026ccdf3c1e0f4165b314ac49ae2ca7929/AquaMai.Mods/GameSystem/PdxTouch),
 [FLTouch implementation](https://github.com/LeZi9916/AquaMai/blob/233fa2e66170883c5ed53bb5e8ee49a843fbb488/AquaMai.Mods/GameSystem/PdxTouch/FlTouchDevice.cs)
 and [sensor layout](https://github.com/MuNET-OSS/AquaMai/blob/76e403026ccdf3c1e0f4165b314ac49ae2ca7929/AquaMai.Mods/GameSystem/ExclusiveTouch/TouchSensorMapper.cs).
+The optional Windows layer adapts
+[AquaMai WinUsbIo](https://github.com/LeZi9916/AquaMai/blob/42d44d0d5bdbd35e287c14008c873c9702aeb242/AquaMai.Mods/GameSystem/Lib/WinUsbIo.cs).
 The upstream Apache-2.0 text is preserved in [LICENSE.AquaMai](LICENSE.AquaMai).
 Coordinates were converted to absolute vertices and the implementation uses
 managed numeric operations. This repository does not include drivers, game
