@@ -8,10 +8,10 @@ using Microsoft.Win32.SafeHandles;
 #nullable enable
 namespace PdxTouch.Sdk.Windows
 {
-    public static partial class WinUsbIo
+    public static partial class TouchDeviceFactory
     {
-        /// <summary>One WinUSB interface. Reads, writes and control transfers can overlap.</summary>
-        public sealed class Device : ITouchConnection
+        /// <summary>One touch interface with an IN endpoint and a control pipe.</summary>
+        private sealed class Device : ITouchConnection
         {
             /// <summary>Native handle opened for overlapped I/O.</summary>
             private readonly SafeFileHandle _file;
@@ -21,8 +21,6 @@ namespace PdxTouch.Sdk.Windows
             private readonly object _lifetime = new object();
             /// <summary>Single pending read.</summary>
             private readonly Operation _read = new Operation();
-            /// <summary>Single pending write.</summary>
-            private readonly Operation _write = new Operation();
             /// <summary>Single pending control request.</summary>
             private readonly Operation _control = new Operation();
             /// <summary>Set before issuing cancellation and releasing the handles.</summary>
@@ -32,14 +30,10 @@ namespace PdxTouch.Sdk.Windows
             /// <summary>A failed serial lookup is cached as well.</summary>
             private bool _serialNumberRead;
 
-            /// <summary>Gets the selected bulk or interrupt IN endpoint.</summary>
-            public byte InPipeId { get; }
-            /// <summary>Gets the selected OUT endpoint, or zero for a read-only device.</summary>
-            public byte OutPipeId { get; }
-            /// <summary>Gets the maximum IN packet size in bytes.</summary>
-            public ushort InPacketSize { get; }
-            /// <summary>Gets whether submissions are still accepted.</summary>
-            public bool IsOpen => Volatile.Read(ref _disposeState) == 0 && !_file.IsInvalid && !_file.IsClosed;
+            /// <summary>Selected interrupt or bulk IN endpoint.</summary>
+            private readonly byte _inPipe;
+            /// <summary>Gets whether the connection is accepting transfers.</summary>
+            private bool IsOpen => Volatile.Read(ref _disposeState) == 0 && !_file.IsInvalid && !_file.IsClosed;
 
             /// <inheritdoc/>
             public string? SerialNumber
@@ -62,44 +56,20 @@ namespace PdxTouch.Sdk.Windows
             /// <param name="file">Overlapped file handle.</param>
             /// <param name="winUsb">WinUSB interface handle.</param>
             /// <param name="inPipe">IN endpoint address.</param>
-            /// <param name="outPipe">OUT endpoint address or zero.</param>
-            /// <param name="inPacketSize">Maximum packet size.</param>
-            private Device(SafeFileHandle file, IntPtr winUsb, byte inPipe, byte outPipe, ushort inPacketSize)
+            private Device(SafeFileHandle file, IntPtr winUsb, byte inPipe)
             {
                 _file = file;
                 _winUsb = winUsb;
-                InPipeId = inPipe;
-                OutPipeId = outPipe;
-                InPacketSize = inPacketSize;
-            }
-
-            /// <summary>Opens both bulk endpoints for a bidirectional peripheral.</summary>
-            /// <param name="devicePath">Present WinUSB interface path.</param>
-            /// <returns>An owned connection.</returns>
-            /// <exception cref="PlatformNotSupportedException">The host is not running Windows.</exception>
-            /// <exception cref="InvalidOperationException">Opening or endpoint selection failed.</exception>
-            public static Device Open(string devicePath)
-            {
-                return OpenCore(devicePath, null, requireWrite: true);
+                _inPipe = inPipe;
             }
 
             /// <summary>Opens the requested bulk or interrupt IN endpoint.</summary>
             /// <param name="devicePath">Present WinUSB interface path.</param>
             /// <param name="readPipeId">IN endpoint address.</param>
-            /// <returns>An owned connection. An OUT endpoint is optional.</returns>
+            /// <returns>The opened touch connection.</returns>
             /// <exception cref="PlatformNotSupportedException">The host is not running Windows.</exception>
             /// <exception cref="InvalidOperationException">Opening or endpoint selection failed.</exception>
             public static Device Open(string devicePath, byte readPipeId)
-            {
-                return OpenCore(devicePath, readPipeId, requireWrite: false);
-            }
-
-            /// <summary>Queries the default alternate setting and selects the requested endpoints.</summary>
-            /// <param name="devicePath">WinUSB interface path.</param>
-            /// <param name="readPipeId">Optional IN endpoint address.</param>
-            /// <param name="requireWrite">Require an OUT endpoint.</param>
-            /// <returns>An initialized device.</returns>
-            private static Device OpenCore(string devicePath, byte? readPipeId, bool requireWrite)
             {
                 if (Environment.OSVersion.Platform != PlatformID.Win32NT)
                 {
@@ -128,8 +98,6 @@ namespace PdxTouch.Sdk.Windows
                         throw new InvalidOperationException($"WinUsb_QueryInterfaceSettings failed ({Marshal.GetLastWin32Error()})");
                     }
 
-                    byte inPipe = 0, outPipe = 0;
-                    ushort inPacket = 0;
                     for (byte i = 0; i < desc.bNumEndpoints; i++)
                     {
                         if (!WinUsb_QueryPipe(winUsb, 0, i, out var pipe))
@@ -137,48 +105,13 @@ namespace PdxTouch.Sdk.Windows
                             throw new InvalidOperationException($"WinUsb_QueryPipe failed ({Marshal.GetLastWin32Error()})");
                         }
 
-                        // PipeType 0 = Control, 1 = Iso, 2 = Bulk, 3 = Interrupt
-                        var isDataPipe = readPipeId.HasValue ? pipe.PipeType is 2 or 3 : pipe.PipeType == 2;
-                        if (!isDataPipe)
+                        // Panels can expose the selected IN endpoint as bulk (2) or interrupt (3).
+                        if (pipe.PipeType is 2 or 3 && pipe.PipeId == readPipeId && (pipe.PipeId & 0x80) != 0)
                         {
-                            continue;
-                        }
-
-                        if (readPipeId.HasValue)
-                        {
-                            if (pipe.PipeId == readPipeId.Value && (pipe.PipeId & 0x80) != 0)
-                            {
-                                inPipe = pipe.PipeId;
-                                inPacket = pipe.MaximumPacketSize;
-                            }
-                            else if ((pipe.PipeId & 0x80) == 0)
-                            {
-                                outPipe = pipe.PipeId;
-                            }
-                        }
-                        else if ((pipe.PipeId & 0x80) != 0)
-                        {
-                            inPipe = pipe.PipeId;
-                            inPacket = pipe.MaximumPacketSize;
-                        }
-                        else
-                        {
-                            outPipe = pipe.PipeId;
+                            return new Device(file, winUsb, pipe.PipeId);
                         }
                     }
-
-                    if (inPipe == 0)
-                    {
-                        throw new InvalidOperationException(readPipeId.HasValue
-                            ? $"Missing IN endpoint 0x{readPipeId.Value:X2}"
-                            : "Missing bulk IN endpoint");
-                    }
-                    if (requireWrite && outPipe == 0)
-                    {
-                        throw new InvalidOperationException("Missing bulk OUT endpoint");
-                    }
-
-                    return new Device(file, winUsb, inPipe, outPipe, inPacket);
+                    throw new InvalidOperationException($"Missing IN endpoint 0x{readPipeId:X2}");
                 }
                 catch
                 {
@@ -192,19 +125,6 @@ namespace PdxTouch.Sdk.Windows
             public int Read(byte[] buffer, int offset, int count, int timeoutMs)
             {
                 return Transfer(_read, buffer, offset, count, timeoutMs);
-            }
-
-            /// <summary>Performs one timed bulk or interrupt write.</summary>
-            /// <param name="buffer">Source data.</param>
-            /// <param name="offset">Beginning of the transfer.</param>
-            /// <param name="count">Requested byte count.</param>
-            /// <param name="timeoutMs">Maximum wait, or -1 to wait indefinitely.</param>
-            /// <returns>The transferred byte count, or -1 on timeout or failure.</returns>
-            /// <exception cref="ArgumentNullException">The source is missing.</exception>
-            /// <exception cref="ArgumentOutOfRangeException">The buffer range or timeout is invalid.</exception>
-            public int Write(byte[] buffer, int offset, int count, int timeoutMs)
-            {
-                return OutPipeId == 0 ? -1 : Transfer(_write, buffer, offset, count, timeoutMs);
             }
 
             /// <inheritdoc/>
@@ -279,7 +199,7 @@ namespace PdxTouch.Sdk.Windows
             }
 
             /// <summary>Submits one request and keeps the managed buffers pinned until completion or cancellation.</summary>
-            /// <param name="operation">Read, write or control slot.</param>
+            /// <param name="operation">Input or control request slot.</param>
             /// <param name="buffer">Transfer data.</param>
             /// <param name="offset">First valid byte.</param>
             /// <param name="count">Requested size.</param>
@@ -318,11 +238,7 @@ namespace PdxTouch.Sdk.Windows
                             bool completed;
                             if (operation == _read)
                             {
-                                completed = WinUsb_ReadPipe(_winUsb, InPipeId, pointer, (uint)count, out transferred, overlapped);
-                            }
-                            else if (operation == _write)
-                            {
-                                completed = WinUsb_WritePipe(_winUsb, OutPipeId, pointer, (uint)count, out transferred, overlapped);
+                                completed = WinUsb_ReadPipe(_winUsb, _inPipe, pointer, (uint)count, out transferred, overlapped);
                             }
                             else
                             {
@@ -435,29 +351,6 @@ namespace PdxTouch.Sdk.Windows
                 return Encoding.Unicode.GetString(descriptor, header.Length, charCount * 2).TrimEnd('\0');
             }
 
-            /// <summary>Interrupts pending requests while leaving the interface open.</summary>
-            public void Abort()
-            {
-                lock (_lifetime)
-                {
-                    if (IsOpen)
-                    {
-                        CancelPending();
-                    }
-                }
-            }
-
-            /// <summary>Aborts the data pipes and cancels pending control transfers.</summary>
-            private void CancelPending()
-            {
-                WinUsb_AbortPipe(_winUsb, InPipeId);
-                if (OutPipeId != 0)
-                {
-                    WinUsb_AbortPipe(_winUsb, OutPipeId);
-                }
-                CancelIoEx(_file, IntPtr.Zero);
-            }
-
             /// <summary>Interrupts all transfers, drains outstanding I/O and frees the interface once.</summary>
             public void Dispose()
             {
@@ -467,15 +360,14 @@ namespace PdxTouch.Sdk.Windows
                     {
                         return;
                     }
-                    CancelPending();
+                    WinUsb_AbortPipe(_winUsb, _inPipe);
+                    CancelIoEx(_file, IntPtr.Zero);
                 }
                 // No new requests can start. Never wait for the direction locks under _lifetime.
                 lock (_read)
-                lock (_write)
                 lock (_control)
                 {
                     _read.Dispose();
-                    _write.Dispose();
                     _control.Dispose();
                     WinUsb_Free(_winUsb);
                     _file.Dispose();

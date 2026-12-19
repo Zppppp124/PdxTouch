@@ -26,21 +26,63 @@ namespace PdxTouch.Tests
         [TestCase("OVERLAPPED", 20, 32, "hEvent", 16, 24)]
         public void MatchesWindowsAbi(string name, int size32, int size64, string field, int offset32, int offset64)
         {
-            var type = typeof(WinUsbIo).GetNestedType(name, BindingFlags.NonPublic)!;
+            var type = Implementation(name);
             Assert.That(Marshal.SizeOf(type), Is.EqualTo(IntPtr.Size == 8 ? size64 : size32));
             Assert.That(Marshal.OffsetOf(type, field).ToInt32(), Is.EqualTo(IntPtr.Size == 8 ? offset64 : offset32));
         }
 
-        /// <summary>Verifies non-Windows discovery exits before loading the native entry points.</summary>
+        /// <summary>Finds a hidden implementation type for native layout and metadata checks.</summary>
+        /// <param name="name">Nested type within the Windows factory.</param>
+        /// <returns>The implementation type.</returns>
+        private static Type Implementation(string name)
+        {
+            return typeof(TouchDeviceFactory).GetNestedType(name, BindingFlags.NonPublic)!;
+        }
+
+        /// <summary>Guards the public SDK boundary, including source-linked deployments.</summary>
+        [Test]
+        public void ExposesOnlyTouchDeviceCreation()
+        {
+            var factory = typeof(TouchDeviceFactory);
+            Assert.That(factory.Assembly.GetExportedTypes(), Is.EquivalentTo(new[] { factory }));
+            var methods = factory.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly);
+            Assert.That(methods, Has.Length.EqualTo(1));
+            Assert.That(methods[0].Name, Is.EqualTo(nameof(TouchDeviceFactory.Create)));
+            Assert.That(methods[0].ReturnType, Is.EqualTo(typeof(TouchDevice)));
+            Assert.That(factory.GetFields(BindingFlags.Static | BindingFlags.Public), Is.Empty);
+            Assert.That(Implementation("Device").IsNestedPrivate, Is.True);
+            Assert.That(Implementation("DevicePath").IsNestedPrivate, Is.True);
+            Assert.That(Implementation("WinUsbTransport").IsNestedPrivate, Is.True);
+            Assert.That(factory.GetMethod("WinUsb_WritePipe", BindingFlags.Static | BindingFlags.NonPublic), Is.Null);
+        }
+
+        /// <summary>Verifies that the factory returns independent, disconnected sessions in either mode.</summary>
+        /// <param name="mode">Selected owner of the I/O loop.</param>
+        [TestCase(TouchDriveMode.Automatic)]
+        [TestCase(TouchDriveMode.Manual)]
+        public void CreatesOnlyTheRequestedSession(TouchDriveMode mode)
+        {
+            var options = new TouchDeviceOptions(new TouchSettings(0), mode);
+            using var first = TouchDeviceFactory.Create(options);
+            using var second = TouchDeviceFactory.Create(options, () => 1L);
+            Assert.That(first, Is.Not.SameAs(second));
+            Assert.That(first.Mode, Is.EqualTo(mode));
+            Assert.That(first.IsConnected || second.IsConnected, Is.False);
+            Assert.Throws<ArgumentNullException>(() => TouchDeviceFactory.Create(null!));
+        }
+
+        /// <summary>Checks discovery without a device and prevents driver calls on other operating systems.</summary>
         [Test]
         public void CanLoadTransportOutsideWindows()
         {
-            Assert.That(WinUsbTransport.Instance.Enumerate(0xFFFE, 0xFFFD), Is.Empty);
-            Assert.That(WinUsbIo.EnumerateWinUsbInterfaces(0xFFFE, 0xFFFD, 0, "None", Guid.Empty), Is.Empty);
+            var options = new TouchDeviceOptions(new TouchSettings(0), TouchDriveMode.Manual,
+                new UsbConnectionOptions(0xFFFE, 0xFFFD), TouchDeviceType.Pdx);
+            using var device = TouchDeviceFactory.Create(options);
+            Assert.That(device.TryConnect(), Is.False);
             if (!OperatingSystem.IsWindows())
             {
-                Assert.Throws<PlatformNotSupportedException>(() => WinUsbIo.Device.Open("nonexistent"));
-                Assert.Throws<PlatformNotSupportedException>(() => new WinUsbIo.DevicePath().Open(0x81));
+                var path = (ITouchInterface)Activator.CreateInstance(Implementation("DevicePath"))!;
+                Assert.Throws<PlatformNotSupportedException>(() => path.Open(0x81));
             }
         }
 
@@ -48,14 +90,13 @@ namespace PdxTouch.Tests
         [Test]
         public void MatchesInterfaceMetadata()
         {
-            ITouchInterface path = new WinUsbIo.DevicePath
-            {
-                Path = @"\\?\usb#vid_3356&pid_3003&mi_01#PDX-S123#{guid}",
-                InterfaceNumber = 1,
-                FriendlyName = "Touch Panel",
-                InstanceId = "USB\\Instance",
-                LocationPaths = new[] { "PCIROOT(0)#PCI(1400)#USBROOT(0)#USB(2)#USB(3)" }
-            };
+            var type = Implementation("DevicePath");
+            var path = (ITouchInterface)Activator.CreateInstance(type)!;
+            type.GetProperty("Path")!.SetValue(path, @"\\?\usb#vid_3356&pid_3003&mi_01#PDX-S123#{guid}");
+            type.GetProperty("InterfaceNumber")!.SetValue(path, (byte)1);
+            type.GetProperty("FriendlyName")!.SetValue(path, "Touch Panel");
+            type.GetProperty("InstanceId")!.SetValue(path, @"USB\Instance");
+            type.GetProperty("LocationPaths")!.SetValue(path, new[] { "PCIROOT(0)#PCI(1400)#USBROOT(0)#USB(2)#USB(3)" });
             Assert.That(path.InterfaceNumber, Is.EqualTo(1));
             Assert.That(path.MatchesIdentifier(" pdx-s123 "), Is.True);
             Assert.That(path.MatchesIdentifier("S123"), Is.False);
@@ -72,7 +113,7 @@ namespace PdxTouch.Tests
         [TestCase("pid_0103&vid_00")]
         public void RejectsShortIdentifiers(string path)
         {
-            var method = typeof(WinUsbIo).GetMethod("TryParseVidPid", BindingFlags.Static | BindingFlags.NonPublic)!;
+            var method = typeof(TouchDeviceFactory).GetMethod("TryParseVidPid", BindingFlags.Static | BindingFlags.NonPublic)!;
             Assert.That(method.Invoke(null, new object?[] { path, null, null }), Is.False);
         }
 
@@ -87,7 +128,7 @@ namespace PdxTouch.Tests
         [TestCase(1, 1, -2)]
         public void RejectsOutOfBoundsNativeRequests(int offset, int count, int timeout)
         {
-            var validate = typeof(WinUsbIo.Device).GetMethod("ValidateRange", BindingFlags.Static | BindingFlags.NonPublic)!
+            var validate = Implementation("Device").GetMethod("ValidateRange", BindingFlags.Static | BindingFlags.NonPublic)!
                 .CreateDelegate<Action<byte[], int, int, int>>();
             var buffer = new byte[64];
             Assert.Throws<ArgumentOutOfRangeException>(() => validate(buffer, offset, count, timeout));

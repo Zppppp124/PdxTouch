@@ -25,6 +25,7 @@
 
 - 运行时代码使用 C# 9，同时兼容 `net472` 和 `netstandard2.1`。命名空间、程序集名和 Unity asmdef 名按层对应 `PdxTouch`、`PdxTouch.Sdk`、`PdxTouch.Sdk.Windows`。依赖方向为 Windows → Sdk → Runtime。核心不引用游戏程序集、UnityEngine、原生库或外部 NuGet 包。保持 asmdef 的 `noEngineReferences` 为 true、`autoReferenced` 为 false。
 - 新增运行时源文件放在 `Runtime/`、`Sdk/` 或 `Windows/` 直属层级。独立项目和 AquaMai 都用各目录的 `*.cs` 收集源码，放入子目录会导致不同构建包含的文件不一致。
+- Windows 层只公开 `TouchDeviceFactory.Create`。具体传输类、枚举、原生句柄和管道操作保持私有，在源码链接的宿主中也不能作为通用 USB 工具使用。
 - 保留 `Feed(byte[], int)`。仅在 `UNITY_6000_0_OR_NEWER || PDX_SPAN` 下公开 Span 重载。两条入口共用解码逻辑，避免旧 Mono 宿主依赖 `System.Memory`。
 - 遵循 `.editorconfig` 和 `.gitattributes`。C# 使用 4 空格、CRLF、块级命名空间、命名空间外的 `using` 和 `#nullable enable`。控制流使用花括号。用英文 XML 注释说明成员用途、参数、返回值和异常。
 - 保留 `Build~/` 和 `Tests~/` 的目录后缀，避免 Unity 导入构建与测试代码。Unity 可见的文件和目录与 `.meta` 成对增删或移动，移动时保留 GUID。子模块根目录的 `.meta` 由宿主维护。

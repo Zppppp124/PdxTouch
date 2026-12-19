@@ -12,6 +12,8 @@ PdxTouch 将新款 PDX、AT32 和 FLTouch 报告转换为有序的 34 位物理�
 
 三个程序集均可脱离 Unity 构建。只有 Windows 适配层调用系统原生 API。
 
+Windows 层只公开 `TouchDeviceFactory.Create(options, clock)`，其中时钟参数可选。返回的 `TouchDevice` 负责设备发现和 IO。即使宿主直接编译 SDK 源码，具体的 WinUSB 传输类、设备路径和原生句柄也保持私有。原先引用 `WinUsbTransport.Instance` 的触摸适配器请改用工厂。其他外设自行管理 USB 连接。自定义传输层仍可调用 `new TouchDevice(options, transport, clock)`。
+
 ## 自动驱动
 
 AquaMai 使用该模式。SDK 创建一个后台读取线程，负责发现和重连。即使读取阻塞，单次定时器也会按触点到期时间唤醒。示例在按下回车后停止。
@@ -25,7 +27,7 @@ using PdxTouch.Sdk.Windows;
 var options = new TouchDeviceOptions(
     new TouchSettings(radius: 20, b: 25, e: 30),
     connection: new UsbConnectionOptions(identifier: "2.2"));
-using var device = new TouchDevice(options, WinUsbTransport.Instance);
+using var device = TouchDeviceFactory.Create(options);
 device.StateChanged += mask => Console.WriteLine($"0x{mask:X}");
 device.Start();
 Console.ReadLine();
@@ -41,7 +43,7 @@ MajdataPlay 已有 IO 线程和逐帧回调，使用手动模式时 SDK 不创�
 ```csharp
 var options = new TouchDeviceOptions(
     new TouchSettings(radius: 30, b: 20, e: 25), TouchDriveMode.Manual);
-using var device = new TouchDevice(options, WinUsbTransport.Instance);
+using var device = TouchDeviceFactory.Create(options);
 device.StateUpdated += Publish;
 
 // 在宿主 IO 线程执行一轮连接，重试由宿主调度。

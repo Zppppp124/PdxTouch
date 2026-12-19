@@ -15,6 +15,14 @@ Select the driver according to who owns your input loop.
 The managed layers have no native or game dependencies. The Windows adapter
 uses OS APIs. All three assemblies build without Unity.
 
+The only Windows entry point is `TouchDeviceFactory.Create(options, clock)`.
+The clock is optional. The returned `TouchDevice` owns discovery and I/O.
+The concrete WinUSB transport, device paths and native handles are private,
+including when the SDK sources are compiled into the host. Code using the
+old `WinUsbTransport.Instance` should use the factory. Other peripherals
+must supply their own USB connection. Custom transports can still use
+`new TouchDevice(options, transport, clock)`.
+
 ## Automatic driver
 
 AquaMai uses this mode. The SDK starts one background reader, retries missing
@@ -30,7 +38,7 @@ using PdxTouch.Sdk.Windows;
 var options = new TouchDeviceOptions(
     new TouchSettings(radius: 20, b: 25, e: 30),
     connection: new UsbConnectionOptions(identifier: "2.2"));
-using var device = new TouchDevice(options, WinUsbTransport.Instance);
+using var device = TouchDeviceFactory.Create(options);
 device.StateChanged += mask => Console.WriteLine($"0x{mask:X}");
 device.Start();
 Console.ReadLine();
@@ -51,7 +59,7 @@ The SDK creates no worker or timer in this mode. The host supplies
 ```csharp
 var options = new TouchDeviceOptions(
     new TouchSettings(radius: 30, b: 20, e: 25), TouchDriveMode.Manual);
-using var device = new TouchDevice(options, WinUsbTransport.Instance);
+using var device = TouchDeviceFactory.Create(options);
 device.StateUpdated += Publish;
 
 // One attempt on the host's worker. The host schedules the next attempt.

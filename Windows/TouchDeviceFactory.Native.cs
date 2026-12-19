@@ -7,7 +7,7 @@ using Microsoft.Win32.SafeHandles;
 #nullable enable
 namespace PdxTouch.Sdk.Windows
 {
-    public static partial class WinUsbIo
+    public static partial class TouchDeviceFactory
     {
         private const int ERROR_SUCCESS = 0;
         private const int ERROR_INSUFFICIENT_BUFFER = 122;
@@ -157,10 +157,6 @@ namespace PdxTouch.Sdk.Windows
 
         [DllImport("winusb.dll", SetLastError = true)]
         private static extern bool WinUsb_ReadPipe(IntPtr interfaceHandle, byte pipeId, IntPtr buffer,
-            uint bufferLength, out uint lengthTransferred, IntPtr overlapped);
-
-        [DllImport("winusb.dll", SetLastError = true)]
-        private static extern bool WinUsb_WritePipe(IntPtr interfaceHandle, byte pipeId, IntPtr buffer,
             uint bufferLength, out uint lengthTransferred, IntPtr overlapped);
 
         [DllImport("winusb.dll", SetLastError = true)]

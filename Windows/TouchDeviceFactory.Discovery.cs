@@ -7,11 +7,10 @@ using System.Text;
 #nullable enable
 namespace PdxTouch.Sdk.Windows
 {
-    /// <summary>Windows USB discovery and native connections for touch and bulk interfaces.</summary>
-    public static partial class WinUsbIo
+    public static partial class TouchDeviceFactory
     {
         /// <summary>Windows device path and PnP metadata used to select a USB interface.</summary>
-        public sealed class DevicePath : ITouchInterface
+        private sealed class DevicePath : ITouchInterface
         {
             /// <summary>Gets or sets the WinUSB interface path.</summary>
             public string Path { get; set; } = string.Empty;
@@ -94,33 +93,7 @@ namespace PdxTouch.Sdk.Windows
         /// <param name="vid">USB vendor.</param>
         /// <param name="pid">USB product.</param>
         /// <returns>Matching paths, or an empty list on non-Windows platforms.</returns>
-        public static List<DevicePath> EnumerateWinUsbInterfaces(ushort vid, ushort pid)
-        {
-            return EnumerateWinUsbInterfacesCore(vid, pid, null, null, null);
-        }
-
-        /// <summary>Finds an interface by number, name and firmware-specific interface class.</summary>
-        /// <param name="vid">USB vendor.</param>
-        /// <param name="pid">USB product.</param>
-        /// <param name="interfaceId">Interface number.</param>
-        /// <param name="expectedInterfaceName">Required prefix of the friendly name.</param>
-        /// <param name="expectedInterfaceGuid">Extra interface class GUID supplied by the firmware.</param>
-        /// <returns>Matching paths, or an empty list on non-Windows platforms.</returns>
-        public static List<DevicePath> EnumerateWinUsbInterfaces(
-            ushort vid, ushort pid, byte interfaceId, string expectedInterfaceName, Guid expectedInterfaceGuid)
-        {
-            return EnumerateWinUsbInterfacesCore(vid, pid, interfaceId, expectedInterfaceName, expectedInterfaceGuid);
-        }
-
-        /// <summary>Enumerates present interfaces registered with the WinUSB service.</summary>
-        /// <param name="vid">USB vendor ID.</param>
-        /// <param name="pid">USB product ID.</param>
-        /// <param name="interfaceId">Optional interface filter.</param>
-        /// <param name="expectedInterfaceName">Optional friendly name prefix.</param>
-        /// <param name="expectedInterfaceGuid">Optional firmware class GUID.</param>
-        /// <returns>Unique matching paths in enumeration order.</returns>
-        private static List<DevicePath> EnumerateWinUsbInterfacesCore(
-            ushort vid, ushort pid, byte? interfaceId, string? expectedInterfaceName, Guid? expectedInterfaceGuid)
+        private static List<DevicePath> EnumerateWinUsbInterfaces(ushort vid, ushort pid)
         {
             var result = new List<DevicePath>();
             if (Environment.OSVersion.Platform != PlatformID.Win32NT)
@@ -145,40 +118,19 @@ namespace PdxTouch.Sdk.Windows
                     {
                         continue;
                     }
-                    if (interfaceId.HasValue && interfaceId.Value != deviceInterfaceNumber)
-                    {
-                        continue;
-                    }
                     var service = ReadStringProperty(set, ref info, SPDRP_SERVICE);
                     if (!string.Equals(service, "WINUSB", StringComparison.OrdinalIgnoreCase))
                     {
                         continue;
                     }
                     var deviceName = ReadStringProperty(set, ref info, SPDRP_FRIENDLYNAME);
-                    if (!string.IsNullOrEmpty(expectedInterfaceName) &&
-                        deviceName?.StartsWith(expectedInterfaceName, StringComparison.OrdinalIgnoreCase) != true)
-                    {
-                        continue;
-                    }
-
                     var instanceId = ReadDeviceInstanceId(set, ref info);
                     if (string.IsNullOrEmpty(instanceId))
                     {
                         continue;
                     }
 
-                    var guids = ReadDeviceInterfaceGuids(set, ref info);
-                    if (guids.Count == 0 && !expectedInterfaceGuid.HasValue)
-                    {
-                        continue;
-                    }
-
-                    if (expectedInterfaceGuid.HasValue && !guids.Contains(expectedInterfaceGuid.Value))
-                    {
-                        guids.Add(expectedInterfaceGuid.Value);
-                    }
-
-                    foreach (var guid in guids)
+                    foreach (var guid in ReadDeviceInterfaceGuids(set, ref info))
                     {
                         var paths = EnumerateInterfaces(guid, instanceId!);
                         foreach (var path in paths)
