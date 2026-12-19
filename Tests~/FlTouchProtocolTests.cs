@@ -44,6 +44,33 @@ namespace PdxTouch.Tests
             }
         }
 
+        /// <summary>Accepts extra vendor fields in the first collection only.</summary>
+        /// <param name="compact">Whether to expect Compact reports.</param>
+        [TestCase(false)]
+        [TestCase(true)]
+        public void DetectsLayoutFromUniformTail(bool compact)
+        {
+            var descriptor = Fingers(compact, false);
+            var firstCount = Array.IndexOf(descriptor, (byte)0x95, Array.IndexOf(descriptor, (byte)0xB4)) + 1;
+            descriptor[firstCount] += 2;
+            Assert.That(FlTouchDescriptor.TryParse(descriptor, descriptor.Length, out var layout, out var detail), Is.True);
+            Assert.That(layout, Is.EqualTo(compact ? FlTouchLayout.Compact : FlTouchLayout.Eraser));
+            Assert.That(detail, Does.Contain("fingers-tail"));
+            var secondCount = Array.IndexOf(descriptor, (byte)0x95, Array.IndexOf(descriptor, (byte)0xB4, firstCount)) + 1;
+            descriptor[secondCount]++;
+            Assert.That(FlTouchDescriptor.TryParse(descriptor, descriptor.Length, out _, out _), Is.False);
+        }
+
+        /// <summary>Falls back to usage counts when the firmware groups all IDs into one collection.</summary>
+        [Test]
+        public void DetectsGroupedContactIds()
+        {
+            var grouped = new byte[] { 0x05, 13, 0x09, 0x22, 0xA1, 2, 0x85, 2, 0x75, 8, 0x95, 10,
+                0x09, 0x51, 0x81, 2, 0xC0 };
+            Assert.That(FlTouchDescriptor.TryParse(grouped, grouped.Length, out var layout, out _), Is.True);
+            Assert.That(layout, Is.EqualTo(FlTouchLayout.Compact));
+        }
+
         /// <summary>Checks flat HID fields, extended usages and usage ranges.</summary>
         [Test]
         public void DetectsFlatContactIdsAndDimensions()

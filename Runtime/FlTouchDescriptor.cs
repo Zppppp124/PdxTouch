@@ -201,24 +201,28 @@ namespace PdxTouch
                 return false;
             }
 
-            if (slots.Count > 0)
+            // Firmware can include count and vendor fields in the first collection.
+            // Match the remaining fingers before falling back to contact ID usages.
+            if (slots.Count == 6 || slots.Count == 10)
             {
-                // Some firmware places the contact count inside the first finger.
-                if (slots.Count != 6 && slots.Count != 10)
-                {
-                    return false;
-                }
                 var expected = slots.Count == 6 ? 80 : 48;
-                for (var i = 0; i < slots.Count; i++)
+                var match = true;
+                for (var i = 1; i < slots.Count; i++)
                 {
-                    if (slots[i] != expected && !(i == 0 && slots[i] == expected + 8))
+                    if (slots[i] != expected)
                     {
-                        return false;
+                        match = false;
+                        break;
                     }
                 }
-                layout = slots.Count == 6 ? FlTouchLayout.Eraser : FlTouchLayout.Compact;
-                detail = $"fingers={slots.Count}x{expected}b";
-                return true;
+                if (match)
+                {
+                    layout = slots.Count == 6 ? FlTouchLayout.Eraser : FlTouchLayout.Compact;
+                    detail = slots[0] == expected
+                        ? $"fingers={slots.Count}x{expected}b"
+                        : $"fingers-tail={slots.Count}x{expected}b";
+                    return true;
+                }
             }
 
             detail = $"contact-ids={ids},hasSize={hasSize}";
