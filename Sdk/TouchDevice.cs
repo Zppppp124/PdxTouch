@@ -258,7 +258,7 @@ namespace PdxTouch.Sdk
         /// <summary>Protects the decoder from callbacks that attempt a nested operation.</summary>
         private void CheckReentry()
         {
-            if (Monitor.IsEntered(_gate))
+            if (System.Threading.Monitor.IsEntered(_gate))
             {
                 throw new InvalidOperationException("Device callbacks cannot reenter the driver.");
             }
