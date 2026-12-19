@@ -87,6 +87,28 @@ namespace PdxTouch.Tests
             Assert.That(_panel.Mask, Is.Zero);
         }
 
+        /// <summary>Schedules only live contacts and observes physical times across calibration edits.</summary>
+        [Test]
+        public void ExpiryDelayTracksTheOldestLiveContact()
+        {
+            Assert.That(_panel.GetExpiryDelayMilliseconds(), Is.EqualTo(-1));
+            _panel.Feed(Reports.Modern(1500, 300, 1), 64);
+            Assert.That(_panel.Mask, Is.Zero);
+            Assert.That(_panel.GetExpiryDelayMilliseconds(), Is.InRange(20, 21));
+            _now += Stopwatch.Frequency / 100;
+            _panel.Feed(Reports.Modern(720, 308, 2), 64);
+            _panel.Configure(Canvas(10));
+            Assert.That(_panel.GetExpiryDelayMilliseconds(), Is.InRange(10, 11));
+            _now = 100 + Stopwatch.Frequency * 20 / 1000;
+            Assert.That(_panel.GetExpiryDelayMilliseconds(), Is.EqualTo(1));
+            _now++;
+            Assert.That(_panel.GetExpiryDelayMilliseconds(), Is.Zero);
+            _panel.Poll();
+            Assert.That(_panel.GetExpiryDelayMilliseconds(), Is.InRange(9, 11));
+            _panel.Disconnect();
+            Assert.That(_panel.GetExpiryDelayMilliseconds(), Is.EqualTo(-1));
+        }
+
         /// <summary>Remaps without refreshing the physical timestamp.</summary>
         [Test]
         public void RetunesHeldContactsWithoutExtendingLifetime()

@@ -25,6 +25,8 @@ namespace PdxTouch
         private readonly Action<ulong, long> _publish;
         /// <summary>Monotonic time source in Stopwatch ticks.</summary>
         private readonly Func<long> _now;
+        /// <summary>Oldest live physical update, including contacts outside all polygons.</summary>
+        private long _oldest = long.MaxValue;
         /// <summary>Decoder for the current USB interface.</summary>
         private PdxDecoder? _decoder;
         /// <summary>Gets the active immutable calibration.</summary>
@@ -88,6 +90,7 @@ namespace PdxTouch
         public void Disconnect()
         {
             _decoder = null;
+            _oldest = long.MaxValue;
             Array.Clear(_fingers, 0, _fingers.Length);
             if (Mask != 0)
             {
@@ -116,6 +119,24 @@ namespace PdxTouch
             return _decoder != null && _decoder.Feed(data);
         }
 #endif
+
+        /// <summary>Returns the delay until the first contact exceeds its lifetime.</summary>
+        /// <returns>Milliseconds rounded up, zero if overdue, or -1 when no contacts are active.</returns>
+        public int GetExpiryDelayMilliseconds()
+        {
+            if (_oldest == long.MaxValue)
+            {
+                return -1;
+            }
+            var remaining = Settings.TimeoutTicks - (_now() - _oldest);
+            if (remaining < 0)
+            {
+                return 0;
+            }
+            // A contact is still valid at the exact deadline.
+            var delay = Math.Ceiling((remaining + 1) * 1000.0 / Stopwatch.Frequency);
+            return (int)Math.Min(int.MaxValue, delay);
+        }
 
         /// <summary>Expires stale fingers and publishes even unchanged states before the host takes its snapshot.</summary>
         public void Poll()
@@ -213,9 +234,15 @@ namespace PdxTouch
         private void Publish(long now)
         {
             var mask = 0UL;
+            _oldest = long.MaxValue;
             for (var i = 0; i < _fingers.Length; i++)
             {
-                mask |= _fingers[i].Mask;
+                ref var finger = ref _fingers[i];
+                mask |= finger.Mask;
+                if (finger.Contact.IsPressed && finger.Updated < _oldest)
+                {
+                    _oldest = finger.Updated;
+                }
             }
             Mask = mask;
             _publish(mask, now);
