@@ -11,6 +11,18 @@ namespace PdxTouch.Tests
         /// <summary>Uses the 1440-unit canvas without a coordinate transform.</summary>
         private static readonly TouchSettings Canvas = new(0, minX: 0, maxX: 1440, maxY: 1440, swapAxes: false);
 
+        /// <summary>Preserves fractional origins, descending axes and invalid range handling.</summary>
+        [Test]
+        public void MapsFloatingPointHostRanges()
+        {
+            var expected = SensorMapper.Map(720, 308, Canvas);
+            Assert.That(SensorMapper.MapRange(-0.25f, 308.5f, 719.75f, 0.5f, -720.25f, 1440.5f, Canvas),
+                Is.EqualTo(expected));
+            Assert.That(SensorMapper.MapRange(0, 0, 0, 0, 0, 1440, Canvas), Is.Zero);
+            Assert.That(SensorMapper.MapRange(float.NaN, 0, 0, 0, 1440, 1440, Canvas), Is.Zero);
+            Assert.Throws<ArgumentNullException>(() => SensorMapper.MapRange(0, 0, 0, 0, 1, 1, null!));
+        }
+
         /// <summary>Uses a point well inside every region to catch index shifts, including split C.</summary>
         [Test]
         public void MapsAllPhysicalBitsInCabinetOrder()

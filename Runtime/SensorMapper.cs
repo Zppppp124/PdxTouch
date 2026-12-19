@@ -18,9 +18,29 @@ namespace PdxTouch
             {
                 throw new ArgumentNullException(nameof(settings));
             }
-            var u = (x - settings.MinX) * 1440f / (settings.MaxX - settings.MinX);
-            var v = (y - settings.MinY) * 1440f / (settings.MaxY - settings.MinY);
-            if (u < 0 || u > 1440 || v < 0 || v > 1440)
+            return MapRange(x, y, settings.MinX, settings.MinY, settings.MaxX, settings.MaxY, settings);
+        }
+
+        /// <summary>Maps fractional coordinates for hosts whose public mappers accept floating-point ranges.</summary>
+        /// <param name="x">Raw X coordinate.</param>
+        /// <param name="y">Raw Y coordinate.</param>
+        /// <param name="minX">Raw X mapped to zero.</param>
+        /// <param name="minY">Raw Y mapped to zero.</param>
+        /// <param name="maxX">Raw X mapped to 1440.</param>
+        /// <param name="maxY">Raw Y mapped to 1440.</param>
+        /// <param name="settings">Radii and axis swap. Explicit ranges override the integer axes.</param>
+        /// <returns>Sensor coverage, or zero for invalid or out-of-bounds coordinates.</returns>
+        /// <exception cref="ArgumentNullException">The settings are missing.</exception>
+        public static ulong MapRange(float x, float y, float minX, float minY, float maxX, float maxY,
+            TouchSettings settings)
+        {
+            if (settings == null)
+            {
+                throw new ArgumentNullException(nameof(settings));
+            }
+            var u = (x - minX) * 1440f / (maxX - minX);
+            var v = (y - minY) * 1440f / (maxY - minY);
+            if (!(u >= 0 && u <= 1440 && v >= 0 && v <= 1440))
             {
                 return 0;
             }
