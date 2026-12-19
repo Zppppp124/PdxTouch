@@ -175,9 +175,12 @@ namespace PdxTouch
         private bool Decode(byte[] data, int length)
 #endif
         {
-            LastFlReport = default;
             if (length == 0 || data[0] != ReportId)
             {
+                if (FlLayout.HasValue)
+                {
+                    LastFlReport = new FlTouchReportInfo(FlTouchReportStatus.Ignored, 0, 0, remaining: _remaining);
+                }
                 return false;
             }
 

@@ -258,6 +258,10 @@ namespace PdxTouch.Tests
             Assert.That(sink.Events.Single().Points.Single().Id, Is.EqualTo(99));
             decoder.Feed(head, 64);
             decoder.Feed(new byte[] { 8 }, 1);
+            Assert.That(decoder.LastFlReport.Status, Is.EqualTo(FlTouchReportStatus.Ignored));
+            Assert.That(decoder.LastFlReport.Remaining, Is.EqualTo(1));
+            decoder.Feed(Array.Empty<byte>(), 0);
+            Assert.That(decoder.LastFlReport.Remaining, Is.EqualTo(1));
             Assert.That(decoder.Feed(tail, 64), Is.True);
             Assert.That(sink.Events.Last().Points.Last().Id, Is.EqualTo(255));
         }
