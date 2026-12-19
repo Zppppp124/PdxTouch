@@ -13,6 +13,8 @@
 | 修改内容 | 运行时代码 | 回归测试 |
 | --- | --- | --- |
 | 接口号、端点、报告解析和 AT32 组帧 | `Runtime/PdxDecoder.cs` | `Tests~/DecoderTests.cs` |
+| FLTouch 多点模式和 HID 描述符 | `Runtime/FlTouchProtocol.cs`、`Runtime/FlTouchDescriptor.cs` | `Tests~/FlTouchProtocolTests.cs` |
+| FLTouch 布局、组帧和诊断信息 | `Runtime/PdxDecoder.cs`、`Runtime/FlTouchReportInfo.cs` | `Tests~/DecoderTests.cs`、`Tests~/PanelTests.cs` |
 | 手指追踪、超时、重配置和掩码发布 | `Runtime/PdxPanel.cs` | `Tests~/PanelTests.cs` |
 | 坐标校准、分区半径和多边形 | `Runtime/TouchSettings.cs`、`Runtime/SensorMapper*.cs` | `Tests~/MappingTests.cs`、`Tests~/PanelTests.cs` |
 | USB 连接参数与校验 | `Runtime/UsbConnectionOptions.cs` | `Tests~/ConnectionTests.cs` |
@@ -28,10 +30,11 @@
 
 ## 必须保持的输入语义
 
-- 每个物理连接独占一个 `PdxPanel`。宿主在同一把设备锁下串行调用 `Bind`、`Feed`、`Configure`、`Poll`、`Disconnect` 和帧采样。回调同步执行，避免重入或抛出异常。`IPdxSink` 批次只在回调期间有效。
-- 每次 `Feed` 只处理一次 USB 传输的有效字节，按小端读取。报告 ID 为 2，最大 64 字节。接口 1 对应新款 0x82，最短 61 字节。接口 0 对应 AT32 0x81，最短 62 字节。无效报告不得读到缓冲区残留数据。
+- 每个物理连接独占一个 `PdxPanel`。宿主在同一把设备锁下串行调用 `Bind` / `BindFlTouch`、`Feed`、`Configure`、`Poll`、`Disconnect` 和帧采样。回调同步执行，避免重入或抛出异常。`IPdxSink` 批次只在回调期间有效。
+- 每次 `Feed` 只处理一次 USB 传输的有效字节，按小端读取。报告 ID 为 2，最大 64 字节。PDX 接口 1 对应新款 0x82，最短 61 字节。接口 0 对应 AT32 0x81，最短 62 字节。无效报告不得读到缓冲区残留数据。
 - `Feed` 返回 true 可能只收到了半帧，返回 false 表示忽略该报告。两者都不能代替触点回调。断线时先停止旧连接投递，再调用 `Disconnect()`，重连后重新绑定接口。
 - 新款按槽位顺序逐指发布，跳过状态零，按最低位判断按下。AT32 按宽或高非零判断按下，先提交显式释放，收齐后再整体替换。新帧头丢弃未完成帧，无头续包忽略。
+- FLTouch 每次连接后通过宿主回调协商多点模式和 HID 布局，使用 `BindFlTouch` 绑定。Eraser 由宽高判断按下，Compact 由非零状态判断按下。偏移 1 为总数，2 起为槽位，按实际槽位长度校验。超时为宿主配置的 100 ms，保留截断与超时诊断。
 - 输出 `ulong` 的低 34 位。A 对应 0–7，B 对应 8–15，C1/C2 对应 16/17，D 对应 18–25，E 对应 26–33。保留两个中心位和同区多指覆盖。每次发布都要传递给宿主，即使一次传输内先按下再松开，也不能只上报最终掩码。
 - 使用 `Stopwatch` 时间戳。每帧采样前调用 `Poll()`，即使没有新报告。触点年龄严格大于超时阈值才过期。重配置立即重映射仍有效的触点，不刷新最后物理更新时间，也不复活过期触点。USB 读超时与手指超时相互独立。
 - 复用触点和批次存储。解码、映射和轮询热路径避免 LINQ、装箱、临时集合、字符串格式化及每帧分配。

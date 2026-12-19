@@ -2,7 +2,7 @@
 
 [English reference](README.md)
 
-每台设备持有一个 `PdxPanel`。宿主负责枚举设备、打开连接、读取报告、保留帧内边沿和上报 IO。核心负责解析 PDX 新旧两种协议、组帧、坐标映射、手指追踪和超时。运行时代码不依赖 Unity、WinUSB 或游戏程序集。
+每台设备持有一个 `PdxPanel`。宿主负责枚举设备、打开连接、读取报告、保留帧内边沿和上报 IO。核心负责解析新款 PDX、AT32 和 FLTouch 两种布局的报告、组帧、坐标映射、手指追踪和超时。运行时代码不依赖 Unity、WinUSB 或游戏程序集。
 
 ## 独立构建与测试
 
@@ -48,5 +48,28 @@ panel.Disconnect();
 | 连接配置 | UsbConnectionOptions 供宿主在下次连接时读取，包括 VID/PID、标识、接口、读端点、读取超时和自动挂起。默认 3356:3003，读超时 100 ms |
 
 接口 1 对应新款 0x82，报告最短 61 字节，逐槽增量更新。接口 0 对应 AT32 0x81，报告最短 62 字节，根据宽高判断按下，先提交显式释放，收齐后用整帧替换。两者都是报告 ID 2，最长 64 字节。新帧头会丢弃旧半帧，孤立续包被忽略。Feed 返回 true 包括已接收但尚未凑齐的片段，返回 false 不等于全部释放。
+
+## FLTouch 接入
+
+FLTouch 默认使用 VID 0x227D、PID 0x0103、接口 0 和端点 0x81。AT32 也用接口 0，直接调用 `Bind(0)` 会选择 AT32。FLTouch 每次打开设备后都要重新协商布局。
+
+```csharp
+var panel = new PdxPanel(
+    new TouchSettings(radius: 20, b: 25, e: 30,
+        timeoutMilliseconds: FlTouchProtocol.TimeoutMilliseconds),
+    PublishToHost);
+var layout = FlTouchProtocol.Initialize(device.ControlTransfer, out var detail);
+panel.BindFlTouch(layout);
+panel.Feed(buffer, bytesRead);
+panel.Poll();
+// 先停止旧连接的报告投递。
+panel.Disconnect();
+```
+
+宿主提供符合 `FlTouchControlTransfer` 签名的同步控制传输函数。核心先查询特性报告 3，再写入特性报告 4 以启用多点模式。任一步失败均抛出 `InvalidOperationException`，由宿主关闭候选连接。可选的 HID 描述符读取或识别失败时回退到 Eraser，原因见 `detail`。离线重放可直接调用 `BindFlTouch` 指定布局，也可以用 `PdxDecoder.CreateFlTouch(layout, sink)` 直接接收触点。
+
+两种 FLTouch 布局的报告 ID 均为 2，最长 64 字节，偏移 1 为首包触点总数，续包填零，偏移 2 开始存放触点。Eraser 最多 6 个 10 字节槽位，宽或高非零表示按下。Compact 最多 10 个 6 字节槽位，非零状态（包括 0x04）表示按下。只要求当前应读取的槽位完整，允许省略填充。截断报告会丢弃未完成帧，无头续包忽略。先发布显式释放，整帧收齐后再替换全部触点。
+
+两端为 FLTouch 配置 100 ms 的手指超时。诊断时可读取 `LastFlReport` 的处理结果、所需长度、丢弃数量、有效槽位数和剩余触点数。通过 `FingerExpired` 接收轮询或校准时的超时手指编号，回调中不可重入。
 
 协议及坐标来源、英文 API 示例和上游许可证见 [README](README.md) 与 [LICENSE.AquaMai](LICENSE.AquaMai)。真实驱动、硬件时延和多面板布线需在目标设备验证。

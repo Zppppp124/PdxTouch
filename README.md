@@ -2,7 +2,7 @@
 
 [中文说明](README.zh-CN.md)
 
-A managed decoder and sensor tracker for modern PDX and AT32 touch panels.
+A managed decoder and sensor tracker for modern PDX, AT32 and FLTouch panels.
 Give each physical connection its own `PdxPanel`. Send it complete USB transfers
 and receive an ordered stream of physical sensor masks and monotonic timestamps.
 The runtime has no dependencies on Unity, native libraries, game code or NuGet
@@ -100,6 +100,37 @@ The two center halves stay distinct until the host chooses to merge them.
 | D1–D8 | 18–25 |
 | E1–E8 | 26–33 |
 
+## FLTouch on the same panel API
+
+Select the protocol during device discovery. Interface zero and endpoint
+0x81 are shared by AT32 and FLTouch. Calling `Bind(0)` always selects AT32.
+For FLTouch, open interface zero on VID 0x227D / PID 0x0103 with
+`FlTouchProtocol.EndpointId` and run the setup below on every new connection.
+The host supplies `device.ControlTransfer` with the signature of
+`FlTouchControlTransfer`. All USB handles and cancellation stay in the host.
+
+```csharp
+var panel = new PdxPanel(
+    new TouchSettings(radius: 20, b: 25, e: 30,
+        timeoutMilliseconds: FlTouchProtocol.TimeoutMilliseconds),
+    PublishToHost);
+var layout = FlTouchProtocol.Initialize(device.ControlTransfer, out var detail);
+panel.BindFlTouch(layout);
+panel.Feed(buffer, bytesRead);
+panel.Poll();
+// Stop the reader before closing this session.
+panel.Disconnect();
+```
+
+The mandatory handshake reads feature report 3 and writes feature report 4
+to enable multiple contacts. A failed feature request throws
+`InvalidOperationException`. Reject that connection. The optional HID probe
+reads the report descriptor for interface zero and matches report ID 2.
+An unavailable or unrecognized descriptor falls back to Eraser. Check
+`detail` when diagnosing firmware. For offline playback, call
+`BindFlTouch(FlTouchLayout.Compact)` or `BindFlTouch(FlTouchLayout.Eraser)`
+directly. Low-level consumers can use `PdxDecoder.CreateFlTouch(layout, sink)`.
+
 ## Ownership and timing
 
 Serialize `Bind`, `Feed`, `Configure`, `Poll` and `Disconnect` with the same
@@ -109,7 +140,7 @@ Queue any UI work for the main thread. Low-level `IPdxSink` batches are
 borrowed views valid only for the duration of the callback.
 
 1. Select a matching device using `UsbConnectionOptions`. Bind its actual
-   interface before the first report. Binding an unknown interface throws
+   interface or negotiated FLTouch layout before the first report. Binding an unknown interface throws
    without replacing a valid session. A new valid binding drops old state.
 2. Call `Feed(buffer, bytesRead)` or `Feed(validSlice)` once per transfer.
    True means an accepted report, possibly a fragment without a callback.
@@ -146,7 +177,7 @@ var usb = new UsbConnectionOptions(identifier: "2.2", interfaceNumber: 1,
   does not release a shared sensor still covered by another finger.
 - Host defaults remain independent. AquaMai uses a base of 20 with B +25
   and E +30. MajdataPlay supplies a base of 30 with B +20 and E +25 by
-  default. Both currently use 20 ms for PDX finger expiry.
+  default. Both use 20 ms for PDX and 100 ms for FLTouch finger expiry.
 - USB defaults are VID 0x3356, PID 0x3003, automatic interface and endpoint,
   no identifier filter, 100 ms read timeout and automatic suspend disabled.
   An endpoint override requires a pinned interface and a valid nonzero IN
@@ -155,15 +186,26 @@ var usb = new UsbConnectionOptions(identifier: "2.2", interfaceNumber: 1,
 
 ## Wire contract
 
-Both layouts use report ID 2, little-endian fields and transfers of at most
-64 bytes. The controller generation is selected by interface, not by length.
+All layouts use report ID 2, little-endian fields and transfers of at most
+64 bytes. Select by USB device, interface and negotiated HID layout.
 
 | Interface | IN | Minimum | Layout and state transitions |
 | --- | --- | --- | --- |
 | 1, modern | 0x82 | 61 | Ten 6-byte slots from offset 1. Skip status zero. Bit 0 indicates press. Apply each nonempty slot in order. Missing fingers stay active until release or timeout. |
 | 0, AT32 | 0x81 | 62 | Six 10-byte slots from offset 1. Nonzero width or height indicates press. Byte 61 gives the frame total on the first fragment. Later fragments carry zero. |
+| 0, FLTouch Eraser | 0x81 | 2 + 10 × slots | Six slots from offset 2. A nonzero width or height indicates press. |
+| 0, FLTouch Compact | 0x81 | 2 + 6 × slots | Ten slots from offset 2. Nonzero status, including 0x04, indicates press. |
 
-On AT32 a new nonzero count replaces a partial frame. Orphan continuations
+FLTouch byte 1 holds the total contact count on a new frame and zero on
+continuations. Read the smaller of the remaining count and the slot capacity.
+Unused slots and padding are ignored. A truncated header or contact discards
+the pending frame. The next nonzero count resynchronizes the decoder.
+`LastFlReport` gives the outcome, minimum size, dropped contact count,
+accepted slots and contacts still needed. `FingerExpired` reports individual
+IDs during polling or calibration. Hook it for diagnostics only and keep
+the handler synchronous and non-reentrant.
+
+On AT32 and FLTouch a new nonzero count replaces a partial frame. Orphan continuations
 are ignored. Explicit releases are sent immediately, then a complete frame
 replaces the previous contacts, including the release of omitted IDs.
 An invalid-length report with the correct ID discards pending fragments.
@@ -173,7 +215,8 @@ The last two scan-time bytes are not used as host timestamps.
 ## Source and scope
 
 The wire behavior and geometry were adapted from
-[AquaMai's PDX implementation](https://github.com/MuNET-OSS/AquaMai/tree/76e403026ccdf3c1e0f4165b314ac49ae2ca7929/AquaMai.Mods/GameSystem/PdxTouch)
+[AquaMai's PDX implementation](https://github.com/MuNET-OSS/AquaMai/tree/76e403026ccdf3c1e0f4165b314ac49ae2ca7929/AquaMai.Mods/GameSystem/PdxTouch),
+[FLTouch implementation](https://github.com/LeZi9916/AquaMai/blob/233fa2e66170883c5ed53bb5e8ee49a843fbb488/AquaMai.Mods/GameSystem/PdxTouch/FlTouchDevice.cs)
 and [sensor layout](https://github.com/MuNET-OSS/AquaMai/blob/76e403026ccdf3c1e0f4165b314ac49ae2ca7929/AquaMai.Mods/GameSystem/ExclusiveTouch/TouchSensorMapper.cs).
 The upstream Apache-2.0 text is preserved in [LICENSE.AquaMai](LICENSE.AquaMai).
 Coordinates were converted to absolute vertices and the implementation uses
