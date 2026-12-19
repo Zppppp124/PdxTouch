@@ -41,7 +41,32 @@ namespace PdxTouch.Tests
             return report;
         }
 
-        /// <summary>Writes the fields shared by both layouts.</summary>
+        /// <summary>Builds a complete FLTouch packet including stale unused slots.</summary>
+        /// <param name="compact">Six-byte contacts if true, otherwise ten-byte contacts.</param>
+        /// <param name="count">Total contacts in the frame, or zero for a continuation.</param>
+        /// <param name="firstId">First contact ID in this transfer.</param>
+        /// <param name="x">Horizontal coordinate.</param>
+        /// <param name="y">Vertical coordinate.</param>
+        /// <returns>One 64-byte transfer with consecutive IDs and nonzero pressure.</returns>
+        internal static byte[] Fl(bool compact, byte count, byte firstId = 0, ushort x = 720, ushort y = 308)
+        {
+            var report = new byte[64];
+            report[0] = 2;
+            report[1] = count;
+            var stride = compact ? 6 : 10;
+            for (var i = 0; i < 60 / stride; i++)
+            {
+                var start = 2 + i * stride;
+                Write(report, start, x, y, (byte)(firstId + i), 4);
+                if (!compact)
+                {
+                    report[start + 9] = 1;
+                }
+            }
+            return report;
+        }
+
+        /// <summary>Writes the fields shared by the layouts.</summary>
         /// <param name="report">Destination.</param>
         /// <param name="start">Slot offset.</param>
         /// <param name="x">Horizontal position.</param>

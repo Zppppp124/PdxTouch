@@ -155,6 +155,86 @@ namespace PdxTouch.Tests
             Assert.That(_panel.Mask, Is.EqualTo(E1));
         }
 
+        /// <summary>Exercises held contacts, early releases, recalibration and per-ID expiry.</summary>
+        /// <param name="layout">Negotiated layout.</param>
+        [TestCase(FlTouchLayout.Eraser)]
+        [TestCase(FlTouchLayout.Compact)]
+        public void FlTouchTracksPhysicalContactsAndTimeouts(FlTouchLayout layout)
+        {
+            var compact = layout == FlTouchLayout.Compact;
+            var expired = new List<byte>();
+            _panel.FingerExpired += expired.Add;
+            _panel.Configure(Canvas(timeout: 100));
+            Assert.That(_panel.BindFlTouch(layout), Is.EqualTo(0x81));
+            Assert.That(_panel.FlLayout, Is.EqualTo(layout));
+            Assert.That(_panel.IsAt32, Is.False);
+            var first = Reports.Fl(compact, 2, 254, 760, 430);
+            _panel.Feed(first, 64);
+            Assert.That(_panel.Mask, Is.EqualTo(B1));
+            var next = Reports.Fl(compact, compact ? (byte)11 : (byte)7, 254);
+            next[compact ? 2 : 11] = 0;
+            _panel.Feed(next, 64);
+            Assert.That(_panel.Mask, Is.EqualTo(B1), "The second finger still covers B1");
+            _now += Stopwatch.Frequency / 10;
+            _panel.Configure(Canvas(40, 100));
+            Assert.That(_panel.Mask, Is.EqualTo(B1 | E1));
+            Assert.That(expired, Is.Empty);
+            _now++;
+            _panel.Configure(Canvas(40, 200));
+            _panel.Poll();
+            Assert.That(_panel.Mask, Is.Zero);
+            Assert.That(expired, Is.EqualTo(new byte[] { 255 }));
+        }
+
+        /// <summary>Prevents late transfers and pending snapshots from crossing a firmware change.</summary>
+        [Test]
+        public void FlTouchSwitchesOnlyAfterSuccessfulBinding()
+        {
+            _panel.BindFlTouch(FlTouchLayout.Eraser);
+            _panel.Feed(Reports.Fl(false, 1), 12);
+            Assert.Throws<ArgumentOutOfRangeException>(() => _panel.BindFlTouch((FlTouchLayout)17));
+            Assert.That(_panel.Mask, Is.EqualTo(E1));
+            _panel.Feed(Reports.Fl(false, 7), 64);
+            _panel.Disconnect();
+            Assert.That(_panel.FlLayout, Is.Null);
+            Assert.That(_panel.Feed(Reports.Fl(false, 1), 64), Is.False);
+            Assert.That(_events, Is.EqualTo(new[] { (E1, 100L), (0UL, 100L) }));
+            _panel.BindFlTouch(FlTouchLayout.Compact);
+            Assert.That(_panel.Feed(Reports.Fl(true, 0), 64), Is.False);
+            _panel.Feed(Reports.Fl(true, 1, 7, 780, 723), 8);
+            Assert.That(_panel.Mask, Is.EqualTo(C1));
+            _panel.Bind(0);
+            Assert.That(_panel.FlLayout, Is.Null);
+            Assert.That(_panel.Mask, Is.Zero);
+            Assert.That(_panel.IsAt32, Is.True);
+        }
+
+        /// <summary>Checks that a warmed release batch and split frame reuse their storage.</summary>
+        /// <param name="layout">Selected FLTouch format.</param>
+        [TestCase(FlTouchLayout.Eraser)]
+        [TestCase(FlTouchLayout.Compact)]
+        public void FlTouchReusesSplitFrameStorage(FlTouchLayout layout)
+        {
+            var compact = layout == FlTouchLayout.Compact;
+            var panel = new PdxPanel(Canvas(), (_, _) => { }, () => 1);
+            panel.BindFlTouch(layout);
+            var head = Reports.Fl(compact, compact ? (byte)11 : (byte)7);
+            var tail = Reports.Fl(compact, 0, 255);
+            head[compact ? 2 : 11] = 0;
+            long before = 0;
+            for (var i = 0; i < 11000; i++)
+            {
+                if (i == 1000)
+                {
+                    before = GC.GetAllocatedBytesForCurrentThread();
+                }
+                panel.Feed(head, 62);
+                panel.Feed(tail, 64);
+                panel.Poll();
+            }
+            Assert.That(GC.GetAllocatedBytesForCurrentThread() - before, Is.Zero);
+        }
+
         /// <summary>Verifies that steady-state report handling is allocation free.</summary>
         /// <param name="at32">Whether to use a full AT32 frame.</param>
         [TestCase(false)]

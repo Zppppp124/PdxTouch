@@ -34,6 +34,13 @@ namespace PdxTouch
         /// <summary>Gets whether the selected board uses AT32 reports.</summary>
         public bool IsAt32 => _decoder?.IsAt32 == true;
 
+        /// <summary>Gets the selected FLTouch layout or null while disconnected or using PDX.</summary>
+        public FlTouchLayout? FlLayout => _decoder?.FlLayout;
+        /// <summary>Gets the last FLTouch transfer result for host diagnostics.</summary>
+        public FlTouchReportInfo LastFlReport => _decoder?.LastFlReport ?? default;
+        /// <summary>Reports each expired ID before publication. Handlers must not throw or reenter.</summary>
+        public event Action<byte>? FingerExpired;
+
         /// <summary>Creates a disconnected pipeline. The callback runs synchronously and must not reenter.</summary>
         /// <param name="settings">Initial calibration and timeout.</param>
         /// <param name="publish">Receives the low 34 sensor bits and their monotonic timestamp.</param>
@@ -52,7 +59,23 @@ namespace PdxTouch
         /// <exception cref="ArgumentOutOfRangeException">Unknown interface.</exception>
         public byte Bind(byte interfaceNumber)
         {
-            var decoder = new PdxDecoder(interfaceNumber, this);
+            return Attach(new PdxDecoder(interfaceNumber, this));
+        }
+
+        /// <summary>Starts a new FLTouch session with the layout negotiated for this connection.</summary>
+        /// <param name="layout">Result from FLTouch initialization.</param>
+        /// <returns>The default FLTouch interrupt IN endpoint.</returns>
+        /// <exception cref="ArgumentOutOfRangeException">Unknown firmware layout.</exception>
+        public byte BindFlTouch(FlTouchLayout layout)
+        {
+            return Attach(PdxDecoder.CreateFlTouch(layout, this));
+        }
+
+        /// <summary>Installs a validated decoder after releasing the previous session.</summary>
+        /// <param name="decoder">New connection decoder.</param>
+        /// <returns>The default input endpoint.</returns>
+        private byte Attach(PdxDecoder decoder)
+        {
             if (_decoder != null)
             {
                 Disconnect();
@@ -127,6 +150,7 @@ namespace PdxTouch
                 if (now - finger.Updated > limit)
                 {
                     finger = default;
+                    FingerExpired?.Invoke((byte)i);
                 }
                 else if (remap)
                 {
@@ -156,7 +180,7 @@ namespace PdxTouch
             ApplyBatch(contacts, true);
         }
 
-        /// <summary>Commits one atomic AT32 update.</summary>
+        /// <summary>Commits an AT32 or FLTouch batch atomically.</summary>
         /// <param name="contacts">Wire-ordered updates.</param>
         /// <param name="replace">Whether omitted fingers must be released.</param>
         private void ApplyBatch(IReadOnlyList<PdxContact> contacts, bool replace)

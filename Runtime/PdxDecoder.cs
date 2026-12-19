@@ -1,4 +1,4 @@
-// Report layouts and frame semantics adapted from MuNET-OSS/AquaMai (76e4030).
+// Report layouts and frame semantics adapted from MuNET-OSS/AquaMai (76e4030, 233fa2e).
 // This version accepts bounded transfers, separates delivery and reuses batch storage.
 using System;
 using System.Collections.Generic;
@@ -24,7 +24,7 @@ namespace PdxTouch
         /// <param name="x">Raw X coordinate.</param>
         /// <param name="y">Raw Y coordinate.</param>
         /// <param name="isPressed">Whether the finger is down.</param>
-        internal PdxContact(byte id, ushort x, ushort y, bool isPressed)
+        public PdxContact(byte id, ushort x, ushort y, bool isPressed)
         {
             Id = id;
             X = x;
@@ -40,11 +40,11 @@ namespace PdxTouch
         /// <param name="contact">The changed contact.</param>
         void OnDelta(PdxContact contact);
 
-        /// <summary>Applies only explicit AT32 releases, even from an incomplete frame.</summary>
+        /// <summary>Applies only explicit AT32 or FLTouch releases, even from an incomplete frame.</summary>
         /// <param name="contacts">Borrowed release batch in slot order.</param>
         void OnReleases(IReadOnlyList<PdxContact> contacts);
 
-        /// <summary>Replaces all prior fingers with a complete AT32 frame.</summary>
+        /// <summary>Replaces all prior fingers with a complete AT32 or FLTouch frame.</summary>
         /// <param name="contacts">Borrowed frame including explicit releases.</param>
         void OnFrame(IReadOnlyList<PdxContact> contacts);
     }
@@ -54,7 +54,7 @@ namespace PdxTouch
     {
         /// <summary>Maximum size of one USB input report, including the report ID.</summary>
         public const int ReportSize = 64;
-        /// <summary>Input report identifier shared by both layouts.</summary>
+        /// <summary>Input report identifier shared by all layouts.</summary>
         private const byte ReportId = 2;
         /// <summary>Number of modern contact slots.</summary>
         private const int ModernSlots = 10;
@@ -65,7 +65,7 @@ namespace PdxTouch
         /// <summary>Stores a frame up to the full range of the one-byte count.</summary>
         private readonly List<PdxContact> _frame = new List<PdxContact>(byte.MaxValue);
         /// <summary>Stores releases for the current AT32 packet.</summary>
-        private readonly List<PdxContact> _releases = new List<PdxContact>(At32Slots);
+        private readonly List<PdxContact> _releases = new List<PdxContact>(ModernSlots);
         /// <summary>Provides a reusable read-only frame view.</summary>
         private readonly ReadOnlyCollection<PdxContact> _frameView;
         /// <summary>Provides a reusable read-only release view.</summary>
@@ -79,20 +79,50 @@ namespace PdxTouch
         /// <summary>Gets whether the device sends AT32 area reports.</summary>
         public bool IsAt32 { get; }
 
+        /// <summary>Gets the negotiated FLTouch format, or null for PDX.</summary>
+        public FlTouchLayout? FlLayout { get; }
+        /// <summary>Gets diagnostic data from the latest FLTouch transfer.</summary>
+        public FlTouchReportInfo LastFlReport { get; private set; }
+
         /// <summary>Selects a protocol from a USB interface number without opening the device.</summary>
         /// <param name="interfaceNumber">Zero for AT32, one for modern hardware.</param>
         /// <param name="sink">Synchronous receiver for this device.</param>
         /// <exception cref="ArgumentOutOfRangeException">The interface is unknown.</exception>
         /// <exception cref="ArgumentNullException">The receiver is missing.</exception>
         public PdxDecoder(byte interfaceNumber, IPdxSink sink)
+            : this(interfaceNumber, sink, null)
+        {
+        }
+
+        /// <summary>Creates a snapshot decoder for the negotiated FLTouch format.</summary>
+        /// <param name="layout">Firmware report layout.</param>
+        /// <param name="sink">Synchronous contact receiver.</param>
+        /// <returns>A fresh FLTouch decoder with no pending fragments.</returns>
+        /// <exception cref="ArgumentOutOfRangeException">The layout is unknown.</exception>
+        /// <exception cref="ArgumentNullException">The receiver is missing.</exception>
+        public static PdxDecoder CreateFlTouch(FlTouchLayout layout, IPdxSink sink)
+        {
+            if (layout != FlTouchLayout.Eraser && layout != FlTouchLayout.Compact)
+            {
+                throw new ArgumentOutOfRangeException(nameof(layout));
+            }
+            return new PdxDecoder(FlTouchProtocol.InterfaceNumber, sink, layout);
+        }
+
+        /// <summary>Initializes storage for the selected protocol.</summary>
+        /// <param name="interfaceNumber">Board interface.</param>
+        /// <param name="sink">Contact receiver.</param>
+        /// <param name="layout">FLTouch layout or null for PDX.</param>
+        private PdxDecoder(byte interfaceNumber, IPdxSink sink, FlTouchLayout? layout)
         {
             if (interfaceNumber > 1)
             {
                 throw new ArgumentOutOfRangeException(nameof(interfaceNumber));
             }
             _sink = sink ?? throw new ArgumentNullException(nameof(sink));
-            IsAt32 = interfaceNumber == 0;
-            EndpointId = IsAt32 ? (byte)0x81 : (byte)0x82;
+            FlLayout = layout;
+            IsAt32 = !layout.HasValue && interfaceNumber == 0;
+            EndpointId = layout.HasValue ? FlTouchProtocol.EndpointId : IsAt32 ? (byte)0x81 : (byte)0x82;
             _frameView = _frame.AsReadOnly();
             _releaseView = _releases.AsReadOnly();
         }
@@ -100,6 +130,7 @@ namespace PdxTouch
         /// <summary>Discards partial packets. The owner separately clears live input on disconnect.</summary>
         public void Reset()
         {
+            LastFlReport = default;
             _remaining = 0;
             _frame.Clear();
             _releases.Clear();
@@ -144,47 +175,73 @@ namespace PdxTouch
         private bool Decode(byte[] data, int length)
 #endif
         {
+            LastFlReport = default;
             if (length == 0 || data[0] != ReportId)
             {
                 return false;
             }
-            if (length < (IsAt32 ? CountOffset + 1 : 1 + ModernSlots * 6) || length > ReportSize)
+
+            var fl = FlLayout.HasValue;
+            var area = IsAt32 || FlLayout == FlTouchLayout.Eraser;
+            var first = fl ? 2 : 1;
+            var stride = area ? 10 : 6;
+            var slots = area ? At32Slots : ModernSlots;
+            if (fl)
             {
-                // A lost AT32 fragment must not shift the next continuation into its place.
+                if (length > ReportSize || length < first)
+                {
+                    return RejectFlReport(length > ReportSize ? FlTouchReportStatus.Oversized
+                        : FlTouchReportStatus.TruncatedHeader, first);
+                }
+                var count = data[1];
+                slots = Math.Min(count == 0 ? _remaining : count, slots);
+                var required = first + stride * slots;
+                if (length < required)
+                {
+                    return RejectFlReport(FlTouchReportStatus.TruncatedSlots, required);
+                }
+                if (slots == 0)
+                {
+                    LastFlReport = new FlTouchReportInfo(FlTouchReportStatus.Orphan, first, 0);
+                    return false;
+                }
+                var dropped = count == 0 ? 0 : _frame.Count;
+                BeginFragment(count);
+                LastFlReport = new FlTouchReportInfo(FlTouchReportStatus.Accepted, required, dropped,
+                    slots, _remaining - slots);
+            }
+            else if (length < (IsAt32 ? CountOffset + 1 : 1 + ModernSlots * 6) || length > ReportSize)
+            {
                 Reset();
                 return false;
             }
-            var slots = ModernSlots;
-            if (IsAt32)
+            else if (IsAt32)
             {
-                if (data[CountOffset] != 0)
-                {
-                    _frame.Clear();
-                    _remaining = data[CountOffset];
-                }
+                BeginFragment(data[CountOffset]);
                 if (_remaining == 0)
                 {
                     return false;
                 }
-                slots = Math.Min(_remaining, At32Slots);
-                _releases.Clear();
+                slots = Math.Min(_remaining, slots);
             }
 
+            var snapshot = fl || IsAt32;
             for (var slot = 0; slot < slots; slot++)
             {
-                var offset = 1 + slot * (IsAt32 ? 10 : 6);
+                var offset = first + slot * stride;
                 var status = data[offset];
-                if (!IsAt32 && status == 0)
+                if (!snapshot && status == 0)
                 {
                     continue;
                 }
                 var x = (ushort)(data[offset + 2] | (data[offset + 3] << 8));
                 var y = (ushort)(data[offset + 4] | (data[offset + 5] << 8));
-                var down = IsAt32
+                // Compact uses nonzero status, including 04. Modern PDX uses just the tip bit.
+                var down = area
                     ? (data[offset + 6] | data[offset + 7] | data[offset + 8] | data[offset + 9]) != 0
-                    : (status & 1) != 0;
+                    : fl ? status != 0 : (status & 1) != 0;
                 var contact = new PdxContact(data[offset + 1], x, y, down);
-                if (!IsAt32)
+                if (!snapshot)
                 {
                     _sink.OnDelta(contact);
                     continue;
@@ -196,7 +253,7 @@ namespace PdxTouch
                 }
             }
 
-            if (IsAt32)
+            if (snapshot)
             {
                 _remaining -= slots;
                 if (_releases.Count > 0)
@@ -210,6 +267,30 @@ namespace PdxTouch
                 }
             }
             return true;
+        }
+
+        /// <summary>Replaces an incomplete snapshot on a new header and resets the release batch.</summary>
+        /// <param name="count">Total contacts, or zero for a continuation.</param>
+        private void BeginFragment(byte count)
+        {
+            if (count != 0)
+            {
+                _frame.Clear();
+                _remaining = count;
+            }
+            _releases.Clear();
+        }
+
+        /// <summary>Discards a damaged frame before another continuation can complete it.</summary>
+        /// <param name="status">Reason to reject this transfer.</param>
+        /// <param name="required">Bytes required to read the header or slots.</param>
+        /// <returns>False for the rejected packet.</returns>
+        private bool RejectFlReport(FlTouchReportStatus status, int required)
+        {
+            var dropped = _frame.Count;
+            Reset();
+            LastFlReport = new FlTouchReportInfo(status, required, dropped);
+            return false;
         }
     }
 }

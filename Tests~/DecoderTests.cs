@@ -158,7 +158,127 @@ namespace PdxTouch.Tests
             Assert.That(trace.Events.Single().Points.Single().Id, Is.EqualTo(88));
         }
 
+        /// <summary>Exercises FLTouch split frames, unpadded final fragments and stale unused slots.</summary>
+        /// <param name="compact">Use the six-byte status format.</param>
+        /// <param name="count">Total frame size in contacts.</param>
+        [TestCase(false, 1)]
+        [TestCase(false, 6)]
+        [TestCase(false, 7)]
+        [TestCase(false, 255)]
+        [TestCase(true, 1)]
+        [TestCase(true, 10)]
+        [TestCase(true, 11)]
+        [TestCase(true, 255)]
+        public void FlTouchCommitsOnlyDeclaredSlots(bool compact, int count)
+        {
+            var sink = new Trace();
+            var layout = compact ? FlTouchLayout.Compact : FlTouchLayout.Eraser;
+            var decoder = PdxDecoder.CreateFlTouch(layout, sink);
+            Assert.That(decoder.IsAt32, Is.False);
+            Assert.That(decoder.EndpointId, Is.EqualTo(0x81));
+            var capacity = compact ? 10 : 6;
+            for (var start = 0; start < count; start += capacity)
+            {
+                Assert.That(sink.Events, Is.Empty);
+                var packet = Reports.Fl(compact, start == 0 ? (byte)count : (byte)0, (byte)start);
+                var slots = Math.Min(capacity, count - start);
+                Assert.That(decoder.Feed(packet, 2 + slots * (compact ? 6 : 10)), Is.True);
+                Assert.That(decoder.LastFlReport.Status, Is.EqualTo(FlTouchReportStatus.Accepted));
+                Assert.That(decoder.LastFlReport.Remaining, Is.EqualTo(count - start - slots));
+            }
+            var frame = sink.Events.Single();
+            Assert.That(frame.Kind, Is.EqualTo("frame"));
+            Assert.That(frame.Points.Select(c => (int)c.Id), Is.EqualTo(Enumerable.Range(0, count)));
+            Assert.That(frame.Points.All(c => c.IsPressed && c.X == 720 && c.Y == 308), Is.True);
+        }
+
+        /// <summary>Distinguishes area-based presses from status-based presses and commits releases first.</summary>
+        /// <param name="compact">Use the six-byte status format.</param>
+        [TestCase(false)]
+        [TestCase(true)]
+        public void FlTouchPublishesEarlyReleases(bool compact)
+        {
+            var sink = new Trace();
+            var decoder = PdxDecoder.CreateFlTouch(compact ? FlTouchLayout.Compact : FlTouchLayout.Eraser, sink);
+            var head = Reports.Fl(compact, compact ? (byte)11 : (byte)7);
+            head[2] = compact ? (byte)0 : (byte)7;
+            if (!compact)
+            {
+                head[11] = 0;
+                head[12] = 0;
+                head[21] = 0;
+                head[18] = 1;
+            }
+            decoder.Feed(head, 64);
+            var release = sink.Events.Single();
+            Assert.That(release.Kind, Is.EqualTo("release"));
+            Assert.That(release.Points.Single().Id, Is.Zero);
+            decoder.Feed(Reports.Fl(compact, 0, 255), 64);
+            Assert.That(sink.Events[1].Kind, Is.EqualTo("frame"));
+            Assert.That(sink.Events[1].Points[1].IsPressed, Is.True);
+            Assert.That(sink.Events[1].Points.Last().Id, Is.EqualTo(255));
+        }
+
+        /// <summary>Never splices a truncated continuation onto a later frame.</summary>
+        /// <param name="compact">Use the six-byte status format.</param>
+        [TestCase(false)]
+        [TestCase(true)]
+        public void FlTouchRejectsTruncationAndResynchronizes(bool compact)
+        {
+            var sink = new Trace();
+            var decoder = PdxDecoder.CreateFlTouch(compact ? FlTouchLayout.Compact : FlTouchLayout.Eraser, sink);
+            var slots = compact ? 10 : 6;
+            var head = Reports.Fl(compact, (byte)(slots + 1));
+            var tail = Reports.Fl(compact, 0, 255);
+            var needed = compact ? 8 : 12;
+            for (var size = 1; size < needed; size++)
+            {
+                decoder.Feed(head, 62);
+                Assert.That(decoder.Feed(tail, size), Is.False);
+                Assert.That(decoder.LastFlReport.Status, Is.EqualTo(size == 1
+                    ? FlTouchReportStatus.TruncatedHeader : FlTouchReportStatus.TruncatedSlots));
+                Assert.That(decoder.LastFlReport.RequiredLength, Is.EqualTo(size == 1 ? 2 : needed));
+                Assert.That(decoder.LastFlReport.DroppedContacts, Is.EqualTo(slots));
+                Assert.That(decoder.Feed(tail, 64), Is.False);
+                Assert.That(decoder.LastFlReport.Status, Is.EqualTo(FlTouchReportStatus.Orphan));
+            }
+            decoder.Feed(head, 64);
+            Assert.That(decoder.Feed(head, 61), Is.False);
+            Assert.That(decoder.Feed(tail, 64), Is.False);
+            decoder.Feed(head, 64);
+            var oversized = new byte[65];
+            oversized[0] = 2;
+            Assert.That(decoder.Feed(oversized, 65), Is.False);
+            Assert.That(decoder.LastFlReport.Status, Is.EqualTo(FlTouchReportStatus.Oversized));
+            Assert.That(decoder.Feed(tail, 64), Is.False);
+            Assert.That(sink.Events, Is.Empty);
+            decoder.Feed(head, 64);
+            decoder.Feed(Reports.Fl(compact, 1, 99), 64);
+            Assert.That(decoder.LastFlReport.DroppedContacts, Is.EqualTo(slots));
+            Assert.That(sink.Events.Single().Points.Single().Id, Is.EqualTo(99));
+            decoder.Feed(head, 64);
+            decoder.Feed(new byte[] { 8 }, 1);
+            Assert.That(decoder.Feed(tail, 64), Is.True);
+            Assert.That(sink.Events.Last().Points.Last().Id, Is.EqualTo(255));
+        }
+
 #if PDX_SPAN
+        /// <summary>Checks nonzero-offset FLTouch spans and lengths including omitted padding.</summary>
+        /// <param name="layout">Firmware format.</param>
+        /// <param name="length">Single-contact transfer length.</param>
+        [TestCase(FlTouchLayout.Compact, 8)]
+        [TestCase(FlTouchLayout.Eraser, 12)]
+        public void FlTouchRespectsSpanBoundaries(FlTouchLayout layout, int length)
+        {
+            var sink = new Trace();
+            var decoder = PdxDecoder.CreateFlTouch(layout, sink);
+            var buffer = new byte[90];
+            Reports.Fl(layout == FlTouchLayout.Compact, 1, 11).CopyTo(buffer, 8);
+            Assert.That(decoder.Feed(buffer.AsSpan(8, length - 1)), Is.False);
+            Assert.That(decoder.Feed(buffer.AsSpan(8, length)), Is.True);
+            Assert.That(sink.Events.Single().Points.Single().Id, Is.EqualTo(11));
+        }
+
         /// <summary>Accepts a nonzero-offset span without reading stale prefix or suffix bytes.</summary>
         [Test]
         public void ReadsOnlyTheSuppliedSlice()
