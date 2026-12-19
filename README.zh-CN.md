@@ -1,4 +1,4 @@
-# PdxTouch.Core
+# PdxTouch
 
 [English reference](README.md)
 
@@ -9,7 +9,7 @@
 安装 .NET 9 SDK，从本仓库根目录执行以下命令。第一次还原需要联网获取测试工具和参考程序集，运行测试无需连接设备。
 
 ```sh
-dotnet build Build~/PdxTouch.Core.csproj -c Release
+dotnet build Build~/PdxTouch.csproj -c Release
 dotnet test Tests~/PdxTouch.Tests.csproj -c Release
 dotnet test Tests~/PdxTouch.Tests.csproj -c Release -p:EnableSpan=false
 ```
@@ -18,10 +18,10 @@ dotnet test Tests~/PdxTouch.Tests.csproj -c Release -p:EnableSpan=false
 
 ## 子模块接入
 
-两个父仓库固定相同提交。相对 URL `../PdxTouch.Core` 按父仓库的 origin 解析。未推送时应在同一父目录下保存三个仓库。若 origin 指向其他位置，应在本地配置子模块 URL 覆盖，避免提交绝对路径。
+两个父仓库固定相同提交。相对 URL `../PdxTouch` 按父仓库的 origin 解析。未推送时应在同一父目录下保存三个仓库。若 origin 指向其他位置，应在本地配置子模块 URL 覆盖，避免提交绝对路径。
 
-- MajdataPlay 放在 `Assets/Plugins/PdxTouch.Core`，消费方 asmdef 引用 `PdxTouch.Core`。父仓库保留子模块目录的 .meta，子模块内部资产与 .meta 配对。Unity 忽略 Build~ 和 Tests~。
-- AquaMai 放在 `ThirdParty/PdxTouch.Core`，通过 AquaMai.Mods.csproj 的 Compile 项链接 Runtime 下的 .cs。无需额外加载 DLL。
+- MajdataPlay 放在 `Assets/Plugins/PdxTouch`，消费方 asmdef 引用 `PdxTouch`。父仓库保留子模块目录的 .meta，子模块内部资产与 .meta 配对。Unity 忽略 Build~ 和 Tests~。
+- AquaMai 放在 `ThirdParty/PdxTouch`，通过 AquaMai.Mods.csproj 的 Compile 项链接 Runtime 下的 .cs。无需额外加载 DLL。
 - 其他 .NET 宿主可引用 Build~ 下的类库项目。源码和编译后的 DLL 仅选择一种方式。
 
 ## 每帧调用

@@ -1,4 +1,4 @@
-# PdxTouch.Core
+# PdxTouch
 
 [中文说明](README.zh-CN.md)
 
@@ -15,7 +15,7 @@ The first restore downloads the test tools and framework reference assemblies.
 The tests run without a game checkout, Unity, Windows or attached hardware.
 
 ```sh
-dotnet build Build~/PdxTouch.Core.csproj -c Release
+dotnet build Build~/PdxTouch.csproj -c Release
 dotnet test Tests~/PdxTouch.Tests.csproj -c Release
 dotnet test Tests~/PdxTouch.Tests.csproj -c Release -p:EnableSpan=false
 ```
@@ -30,13 +30,13 @@ expiry, held-contact remapping, disconnects and steady-state allocations.
 ## Consume a pinned commit
 
 Keep this repository next to the host repositories when testing unpublished
-commits. A relative submodule URL such as `../PdxTouch.Core` resolves against
+commits. A relative submodule URL such as `../PdxTouch` resolves against
 the parent's **origin**, not the current shell directory. If the remote is
 elsewhere, set a local URL override for that submodule. Only enable local file
 transport for checkouts you trust. Do not commit an absolute machine path.
 
-- **Unity** — put the submodule under `Assets/Plugins/PdxTouch.Core`. Reference
-  `PdxTouch.Core` by name from the consuming asmdef. Preserve the folder meta
+- **Unity** — put the submodule under `Assets/Plugins/PdxTouch`. Reference
+  `PdxTouch` by name from the consuming asmdef. Preserve the folder meta
   in the parent and the checked-in metas in the submodule. The assembly has
   `noEngineReferences` enabled and is not auto-referenced. Unity ignores
   `Build~` and `Tests~`. Unity 6000.3 enables the span overload automatically.
@@ -44,13 +44,13 @@ transport for checkouts you trust. Do not commit an absolute machine path.
   project directory and link only its runtime sources. For example, in
   `AquaMai.Mods.csproj` use the item below. This keeps the code inside the
   existing host assembly and works on net472 without System.Memory.
-- **Other .NET projects** — reference `Build~/PdxTouch.Core.csproj` or its
+- **Other .NET projects** — reference `Build~/PdxTouch.csproj` or its
   matching compiled DLL. Select exactly one of these integration paths.
 
 ```xml
 <ItemGroup>
-  <Compile Include="../ThirdParty/PdxTouch.Core/Runtime/*.cs"
-           Link="PdxTouch.Core/%(Filename)%(Extension)" />
+  <Compile Include="../ThirdParty/PdxTouch/Runtime/*.cs"
+           Link="PdxTouch/%(Filename)%(Extension)" />
 </ItemGroup>
 ```
 

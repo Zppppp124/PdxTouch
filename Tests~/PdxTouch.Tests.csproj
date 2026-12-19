@@ -8,7 +8,7 @@
     <DefineConstants Condition="'$(EnableSpan)' != 'false'">$(DefineConstants);PDX_SPAN</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../Build~/PdxTouch.Core.csproj" />
+    <ProjectReference Include="../Build~/PdxTouch.csproj" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.13.0" />
     <PackageReference Include="NUnit" Version="4.3.2" />
     <PackageReference Include="NUnit3TestAdapter" Version="5.0.0" />

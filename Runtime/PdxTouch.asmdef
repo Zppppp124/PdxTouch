@@ -1,5 +1,5 @@
 {
-    "name": "PdxTouch.Core",
+    "name": "PdxTouch",
     "rootNamespace": "PdxTouch",
     "references": [],
     "includePlatforms": [],
